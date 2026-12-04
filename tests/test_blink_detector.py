@@ -78,3 +78,22 @@ class BlinkDetectorTests(unittest.TestCase):
             detector.update(O, 39)
         with self.assertRaises(ValueError):
             BlinkTiming(min_closure_ms=500, max_blink_ms=300)
+
+    def test_public_closure_state(self):
+        self.update(O, 0)
+        self.update(O, 30)
+        self.assertFalse(self.detector.closure_in_progress)
+        self.update(C, 50)
+        self.assertTrue(self.detector.closure_in_progress)
+        self.assertEqual(self.detector.closure_started_at_ms, 50)
+        self.update(C, 85)
+        self.update(O, 125)
+        self.assertTrue(self.detector.closure_in_progress)
+        self.update(O, 160)
+        self.assertFalse(self.detector.closure_in_progress)
+        self.assertIsNone(self.detector.closure_started_at_ms)
+
+    def test_public_closure_state_reset(self):
+        self.feed((0, O), (30, O), (50, C), (85, C), (90, U))
+        self.assertFalse(self.detector.closure_in_progress)
+        self.assertIsNone(self.detector.closure_started_at_ms)
