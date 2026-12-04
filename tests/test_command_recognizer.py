@@ -185,5 +185,235 @@ class SequenceRecognitionTests(unittest.TestCase):
             SequenceTiming(max_gap_ms=600)
 
 
+class EdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.r = CommandRecognizer()
+        self.t = 0
+        self.mode = "ACTIVE"
+        self.results = []
+        self.step = 10
+        self.feed("OPEN", 100)
+
+    def sample(self, status):
+        result = self.r.update(status, self.t, self.mode)
+        self.results.append(result)
+        return result
+
+    def feed(self, status, duration):
+        end = self.t + duration
+        while self.t < end:
+            self.sample(status)
+            self.t = min(end, self.t + self.step)
+
+    def blink(self, duration=650, gap=300):
+        self.feed("CLOSED", duration)
+        self.feed("OPEN", gap)
+
+    def commands(self):
+        return [r.command for r in self.results if r.command]
+
+    def reasons(self):
+        return [r.reason for r in self.results if r.reason]
+
+    def pair(self, gap=300, final_gap=300):
+        self.blink(gap=gap)
+        self.blink(gap=final_gap)
+
+    def finish(self):
+        self.feed("OPEN", 1000)
+
+    def test_a01_gap_199(self):
+        self.pair(gap=199)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+        self.assertIn("GAP_TOO_SHORT", self.reasons())
+
+    def test_a02_gap_201(self):
+        self.pair(gap=201)
+        self.finish()
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_a03_gap_699(self):
+        self.pair(gap=699)
+        self.finish()
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_a04_gap_701(self):
+        self.pair(final_gap=701)
+        self.blink()
+        self.finish()
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+        self.assertIn("INCOMPLETE_SEQUENCE", self.reasons())
+
+    def test_a05_before_deadline(self):
+        self.pair(final_gap=699)
+        self.sample("OPEN")
+        self.assertEqual(self.commands(), [])
+
+    def test_a06_at_deadline(self):
+        self.pair(final_gap=700)
+        self.assertEqual(self.commands(), [])
+        self.sample("OPEN")
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_a07_sample_gap_150(self):
+        self.pair()
+        self.t += 140
+        self.finish()
+        self.assertNotIn("SAMPLE_GAP", self.reasons())
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_a08_sample_gap_151(self):
+        self.pair()
+        self.t += 141
+        self.finish()
+        self.assertIn("SAMPLE_GAP", self.reasons())
+        self.assertEqual(self.commands(), [])
+
+    def test_b01_loss_during_third(self):
+        self.pair()
+        self.feed("CLOSED", 400)
+        self.feed("UNKNOWN", 10)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+        self.assertIn("TRACKING_LOST", self.reasons())
+
+    def test_b02_fourth_pending(self):
+        for _ in range(3):
+            self.blink(gap=650)
+        self.feed("CLOSED", 300)
+        self.assertEqual(self.commands(), [])
+        self.feed("CLOSED", 350)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+        self.assertIn("TOO_MANY_BLINKS", self.reasons())
+
+    def test_b03_natural_at_deadline(self):
+        self.pair(final_gap=650)
+        self.feed("CLOSED", 100)
+        self.assertEqual(self.commands(), [])
+        self.feed("OPEN", 40)
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_b04_natural_only(self):
+        for _ in range(20):
+            self.blink(duration=150)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+
+    def test_b05_invalid_closure(self):
+        self.pair()
+        self.blink(duration=450)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+        self.assertIn("INVALID_CLOSURE", self.reasons())
+
+    def test_b06_duplicate_samples(self):
+        self.pair(final_gap=700)
+        for _ in range(10):
+            self.sample("OPEN")
+        self.finish()
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_b07_mode_change_during_closure(self):
+        self.mode = "SLEEP"
+        self.feed("OPEN", 100)
+        self.feed("CLOSED", 1000)
+        self.mode = "ACTIVE"
+        self.feed("CLOSED", 800)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+        self.assertIn("MODE_CHANGED", self.reasons())
+
+    def test_b08_startup_closed(self):
+        self.r = CommandRecognizer()
+        self.mode = "SLEEP"
+        self.feed("CLOSED", 1800)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+
+    def test_c01_recovery_empty(self):
+        self.pair()
+        self.feed("UNKNOWN", 100)
+        self.finish()
+        self.assertEqual(self.r.count, 0)
+        self.assertEqual(self.commands(), [])
+
+    def test_c02_new_command_after_loss(self):
+        self.pair()
+        self.feed("UNKNOWN", 100)
+        self.finish()
+        self.pair()
+        self.finish()
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_c03_recovery_after_discard(self):
+        for _ in range(4):
+            self.blink()
+        self.finish()
+        self.pair()
+        self.finish()
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_c04_tracking_paused(self):
+        self.pair()
+        self.mode = "TRACKING_PAUSED"
+        self.feed("OPEN", 300)
+        self.mode = "ACTIVE"
+        self.finish()
+        self.blink()
+        self.finish()
+        self.assertEqual(self.commands(), [])
+
+    def test_c05_activation_loss(self):
+        self.mode = "SLEEP"
+        self.feed("OPEN", 100)
+        self.feed("CLOSED", 1700)
+        self.feed("UNKNOWN", 10)
+        self.finish()
+        self.assertEqual(self.commands(), [])
+
+    def test_c06_independent_commands(self):
+        self.pair()
+        self.finish()
+        for _ in range(3):
+            self.blink()
+        self.finish()
+        self.assertEqual(self.commands(),
+                         [CommandKind.LIGHT_TOGGLE, CommandKind.FAN_TOGGLE])
+
+    def simulate_camera(self, intervals):
+        # Sample a continuous synthetic timeline without forcing transition frames.
+        self.r = CommandRecognizer()
+        self.results = []
+        self.t = 0
+        i = 0
+        while self.t <= 4500:
+            closed = any(a <= self.t < b for a, b in
+                         ((200, 850), (1250, 1900), (2300, 2950)))
+            self.sample("CLOSED" if closed else "OPEN")
+            self.t += intervals[i % len(intervals)]
+            i += 1
+        self.assertEqual(self.commands(), [CommandKind.FAN_TOGGLE])
+
+    def test_d01_15_fps(self):
+        self.simulate_camera([67, 67, 66])
+
+    def test_d02_20_fps(self):
+        self.simulate_camera([50])
+
+    def test_d03_25_fps(self):
+        self.simulate_camera([40])
+
+    def test_d04_30_fps(self):
+        self.simulate_camera([33, 33, 34])
+
+    def test_d05_60_fps(self):
+        self.simulate_camera([17, 17, 16])
+
+    def test_d06_variable_fps(self):
+        self.simulate_camera([25, 40, 70, 33, 55, 20])
+
+
 if __name__ == "__main__":
     unittest.main()
