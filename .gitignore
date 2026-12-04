@@ -1,0 +1,12 @@
+/.venv/
+/.venv-step5/
+/.tmp/
+__pycache__/
+*.py[cod]
+*.part
+
+/models/
+.env
+.env.*
+.pytest_cache/
+*.log
