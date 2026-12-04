@@ -125,3 +125,11 @@ class BlinkDetector:
         self.last_blink_timestamp_ms = reopened_at
         self.last_blink_duration_ms = duration
         return BlinkEvent(BlinkEventKind.BLINK, duration, reopened_at)
+
+    @property
+    def closure_in_progress(self) -> bool:
+        return self._phase in (_Phase.CLOSING, _Phase.CLOSED, _Phase.REOPENING)
+
+    @property
+    def closure_started_at_ms(self) -> int | None:
+        return self._closed_since_ms if self.closure_in_progress else None
