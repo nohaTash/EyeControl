@@ -3,6 +3,7 @@ import unittest
 from src.blink_detector import BlinkDetector
 from src.command_recognizer import (
     GestureKind, GestureTiming, classify_duration, classify_gesture,
+    CommandRecognizer, CommandKind, SequenceTiming,
 )
 
 
@@ -61,6 +62,127 @@ class GestureClassificationTests(unittest.TestCase):
                    (300, "OPEN"), (330, "OPEN")]
         for t, status in samples:
             self.assertIsNone(detector.update(status, t))
+
+
+class SequenceRecognitionTests(unittest.TestCase):
+    def setUp(self):
+        self.r = CommandRecognizer()
+        self.t = 0
+        self.mode = "ACTIVE"
+        self.outputs = []
+        self.feed("OPEN", 100)
+
+    def feed(self, status, duration):
+        for _ in range(duration // 10):
+            result = self.r.update(status, self.t, self.mode)
+            self.t += 10
+            if result.command or result.cancelled or result.reason:
+                self.outputs.append(result)
+
+    def blink(self, duration=650, gap=300):
+        self.feed("CLOSED", duration)
+        self.feed("OPEN", gap)
+
+    def commands(self):
+        return [x.command for x in self.outputs if x.command]
+
+    def test_one_blink(self):
+        self.blink()
+        self.feed("OPEN", 800)
+        self.assertEqual(self.commands(), [])
+
+    def test_two_blinks(self):
+        self.blink()
+        self.blink()
+        self.assertEqual(self.commands(), [])
+        self.feed("OPEN", 800)
+        self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+        self.feed("OPEN", 800)
+        self.assertEqual(len(self.commands()), 1)
+
+    def test_three_blinks_pending_at_deadline(self):
+        for _ in range(3):
+            self.blink(gap=600)
+        self.assertEqual(self.commands(), [])
+        self.feed("OPEN", 800)
+        self.assertEqual(self.commands(), [CommandKind.FAN_TOGGLE])
+
+    def test_four_and_five_blinks(self):
+        for _ in range(5):
+            self.blink()
+        self.feed("OPEN", 1000)
+        self.assertEqual(self.commands(), [])
+        self.assertTrue(any(x.reason == "TOO_MANY_BLINKS" for x in self.outputs))
+
+    def test_natural_does_not_complete(self):
+        self.blink(gap=200)
+        self.blink(gap=200)
+        self.blink(duration=100, gap=100)
+        self.assertEqual(self.commands(), [])
+        self.blink()
+        self.feed("OPEN", 800)
+        self.assertEqual(self.commands(), [CommandKind.FAN_TOGGLE])
+
+    def test_tracking_loss(self):
+        self.blink()
+        self.blink()
+        self.feed("UNKNOWN", 10)
+        self.feed("OPEN", 1000)
+        self.assertEqual(self.commands(), [])
+        self.assertTrue(any(x.reason == "TRACKING_LOST" for x in self.outputs))
+
+    def test_sample_gap(self):
+        self.blink()
+        self.blink()
+        self.t += 200
+        self.feed("OPEN", 1000)
+        self.assertEqual(self.commands(), [])
+        self.assertTrue(any(x.reason == "SAMPLE_GAP" for x in self.outputs))
+
+    def test_long_closure(self):
+        self.blink()
+        self.blink()
+        self.feed("CLOSED", 5000)
+        self.feed("OPEN", 1000)
+        self.assertEqual(self.commands(), [])
+        self.assertTrue(any(x.reason == "INVALID_CLOSURE" for x in self.outputs))
+
+    def test_short_gap(self):
+        self.blink(gap=190)
+        self.blink()
+        self.feed("OPEN", 1000)
+        self.assertEqual(self.commands(), [])
+        self.assertTrue(any(x.reason == "GAP_TOO_SHORT" for x in self.outputs))
+
+    def test_gap_boundaries(self):
+        for gap in (200, 700):
+            with self.subTest(gap=gap):
+                self.setUp()
+                self.blink(gap=gap)
+                self.blink()
+                self.feed("OPEN", 800)
+                self.assertEqual(self.commands(), [CommandKind.LIGHT_TOGGLE])
+
+    def test_sleep_activation_only(self):
+        self.mode = "SLEEP"
+        self.feed("OPEN", 100)
+        self.blink()
+        self.blink()
+        self.feed("OPEN", 800)
+        self.blink(duration=1800)
+        self.assertEqual(self.commands(), [CommandKind.ACTIVATE])
+
+    def test_mode_change_cancels(self):
+        self.blink()
+        self.blink()
+        self.mode = "SLEEP"
+        self.feed("OPEN", 1000)
+        self.assertEqual(self.commands(), [])
+        self.assertTrue(any(x.reason == "MODE_CHANGED" for x in self.outputs))
+
+    def test_invalid_sequence_timing(self):
+        with self.assertRaises(ValueError):
+            SequenceTiming(max_gap_ms=600)
 
 
 if __name__ == "__main__":
