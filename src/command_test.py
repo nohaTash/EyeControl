@@ -113,7 +113,9 @@ def main() -> int:
     for field in gesture_fields:
         parser.add_argument("--" + field.replace("_", "-"), type=int,
                             default=getattr(gesture_defaults, field),
-                            help="milliseconds (default: %(default)s)")
+                            help=("Sleep-only acceptance bound (default: %(default)s)"
+                                  if field.startswith("activation") else
+                                  "milliseconds (default: %(default)s)"))
     parser.add_argument("--min-gap-ms", type=int, default=sequence_defaults.min_gap_ms)
     parser.add_argument("--max-gap-ms", type=int, default=sequence_defaults.max_gap_ms,
                         help="Also sets sequence completion timeout")
