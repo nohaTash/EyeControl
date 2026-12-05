@@ -10,6 +10,7 @@ import numpy as np
 
 from .eye_classifier import EyeClassifier, EyePrediction
 from .eye_presence import MIN_ROI_SIDE, EyePresence, PresenceResult, PresenceSettings
+from .laptop_eye_presence import LaptopEyePresence
 from .eye_roi import Box, EyeStatus, classify_roi, eye_box
 
 if TYPE_CHECKING:
@@ -76,6 +77,7 @@ def run(
     window_created = False
     presence = None
     frame_size = None
+    laptop_presence = LaptopEyePresence(presence_settings) if locator is not None else None
     try:
         if not camera.open(camera_index):
             raise RuntimeError(f"Cannot open camera {camera_index}.")
@@ -86,7 +88,7 @@ def run(
             timestamp_ms = monotonic_ns() // 1_000_000
             if (not ok or frame is None or not frame.size or frame.ndim != 3
                     or frame.shape[2] != 3 or frame.dtype != np.uint8):
-                if locator is None and extra_overlay is not None:
+                if extra_overlay is not None:
                     extra_overlay(EyeStatus.UNKNOWN, None, timestamp_ms)
                 raise RuntimeError(f"Camera {camera_index} returned an invalid frame.")
 
@@ -107,9 +109,15 @@ def run(
                     draw_box(display, result.matched_box, (200, 0, 255))
                 details = presence_overlay(presence, result)
             else:
-                box = eye_box(width, height, locator.corners(frame))
-                display = frame
-                details = ("Esc/Q: quit",)
+                candidate = eye_box(width, height, locator.corners(frame))
+                result = laptop_presence.observe(frame, candidate)
+                box = result.box
+                display = frame.copy()
+                if candidate is not None:
+                    draw_box(display, candidate, (255, 255, 255))
+                details = presence_overlay(laptop_presence.matcher, result)[:3] + (
+                    "Space: capture open/closed | R: recalibrate | Esc/Q: quit",)
+
             status, prediction = classify_roi(frame, box, classifier)
             color = COLORS[status]
             if box is not None and presence is None:
@@ -138,6 +146,11 @@ def run(
                 return
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 return
+            if laptop_presence is not None:
+                if key == ord(" ") and not laptop_presence.matcher.calibrated:
+                    laptop_presence.capture(frame, candidate)
+                elif key == ord("r"):
+                    laptop_presence.reset()
             if presence is not None:
                 if key == ord(" "):
                     if presence.calibrated:
@@ -164,7 +177,7 @@ def camera_parser(description: str) -> argparse.ArgumentParser:
     defaults = PresenceSettings()
     for field in ("open_threshold", "closed_threshold", "peak_margin"):
         parser.add_argument(f"--{field.replace('_', '-')}", type=float, default=getattr(defaults, field),
-                            help=f"Provisional glasses matching setting (default: %(default)s).")
+                            help=f"Provisional eye matching setting (default: %(default)s).")
     return parser
 
 
@@ -197,7 +210,9 @@ def run_from_args(
 
             locator = FaceEyeLocator(args.eye)
             try:
-                run(args.camera, classifier, locator=locator, extra_overlay=extra_overlay)
+                settings = PresenceSettings(args.open_threshold, args.closed_threshold, args.peak_margin)
+                run(args.camera, classifier, locator=locator, extra_overlay=extra_overlay,
+                    presence_settings=settings)
             finally:
                 locator.close()
     except (ImportError, OSError, RuntimeError, ValueError, cv2.error) as error:

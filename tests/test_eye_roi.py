@@ -49,13 +49,30 @@ class EyeROITests(unittest.TestCase):
     def test_tracking_loss_clears_overlay_and_recovers(self):
         locator = Mock()
         valid = ((0.4, 0.5), (0.6, 0.5))
-        locator.corners.side_effect = [valid, None, ((0.01, 0.5), (0.15, 0.5)), valid]
+        invalid = ((0.01, 0.5), (0.15, 0.5))
+        locator.corners.side_effect = [valid, valid, valid, valid, None,
+                                       invalid, valid, valid]
+        rng = np.random.default_rng(17)
+        opened = self.frame.copy()
+        opened[20:80, 70:130] = rng.integers(
+            30, 220, (60, 60, 3), dtype=np.uint8)
+        closed = opened.copy()
+        closed[38:62, 85:115] = 100
+        frames = [opened, closed, opened, opened, opened, opened, closed, closed]
+        observations = Mock(return_value=())
         self.classifier.classify.side_effect = [
             EyePrediction("open", {"open": 0.9, "closed": 0.1}, 0.5),
             self.classifier.classify.return_value,
         ]
-        self.assertEqual(self.preview([0, 0, 0, 27], locator=locator),
-                         ["OPEN", "UNKNOWN", "UNKNOWN", "CLOSED"])
+        self.preview([32, 32, 0, 0, 0, 0, 0, 27], frames=frames,
+                     locator=locator, extra_overlay=observations)
+        self.assertEqual([call.args[0] for call in observations.call_args_list],
+                         [EyeStatus.UNKNOWN, EyeStatus.UNKNOWN, EyeStatus.UNKNOWN,
+                          EyeStatus.OPEN, EyeStatus.UNKNOWN, EyeStatus.UNKNOWN,
+                          EyeStatus.UNKNOWN, EyeStatus.CLOSED])
+        self.assertTrue(all(call.args[1] is None
+                            for call in observations.call_args_list
+                            if call.args[0] == EyeStatus.UNKNOWN))
         self.assertEqual(self.classifier.classify.call_count, 2)
 
     def test_glasses_loss_and_recovery_cannot_complete_pending_blink(self):
