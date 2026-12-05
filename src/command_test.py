@@ -1,10 +1,11 @@
-"""Live command recognition preview; no hardware actions or production mode manager."""
+"""Live command recognition preview; no hardware actions."""
 
 from .blink_detector import BlinkDetector
 from .command_recognizer import (
     CommandKind, CommandRecognizer, GestureKind, GestureTiming,
     SequenceTiming, classify_gesture,
 )
+from .mode_manager import ModeManager
 from .eye_classifier import EyePrediction
 from .eye_roi import EyeStatus
 from .tracking_test import camera_parser, run_from_args
@@ -14,7 +15,8 @@ class CommandPreview:
     def __init__(self, recognizer: CommandRecognizer) -> None:
         self.recognizer = recognizer
         self.diagnostic = BlinkDetector(recognizer.detector.timing)
-        self.mode = "SLEEP"
+        self.manager = ModeManager(recognizer)
+        self.mode = self.manager.mode
         self.previous_mode = None
         self.previous_ms = None
         self.previous_status = None
@@ -55,7 +57,7 @@ class CommandPreview:
             self.last_intentional_reopen = None
             self.last_gap = None
         old_count = self.recognizer.count
-        result = self.recognizer.update(status.value, timestamp_ms, self.mode)
+        result = self.manager.update(status.value, timestamp_ms)
         if event is not None:
             self.last_event = event
             self.last_gesture = classify_gesture(event, self.recognizer.gesture_timing)
@@ -84,9 +86,9 @@ class CommandPreview:
             print(f"[COMMAND] {result.command} | Test only", flush=True)
             if self.recognizer.count == 0:
                 self.last_intentional_reopen = None
-            if result.command is CommandKind.ACTIVATE:
-                self.mode = "ACTIVE"
-                print("[MODE] ACTIVE", flush=True)
+        if self.mode != self.manager.mode:
+            self.mode = self.manager.mode
+            print(f"[MODE] {self.mode} | {self.manager.reason}", flush=True)
 
         fps = "--" if self.fps is None else f"{self.fps:.1f}"
         duration = "--" if self.last_event is None else f"{self.last_event.duration_ms} ms"
