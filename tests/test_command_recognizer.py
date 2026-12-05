@@ -12,17 +12,17 @@ class GestureClassificationTests(unittest.TestCase):
         cases = {
             -1: "INVALID", 0: "INVALID", 59: "INVALID",
             60: "NATURAL", 200: "NATURAL", 400: "NATURAL",
-            401: "INVALID", 499: "INVALID", 500: "INTENTIONAL",
-            700: "INTENTIONAL", 900: "INTENTIONAL", 901: "INVALID",
-            1499: "INVALID", 1500: "ACTIVATION", 1800: "ACTIVATION",
-            2400: "ACTIVATION", 2401: "INVALID", 5000: "INVALID",
+            401: "INVALID", 699: "INVALID", 700: "INTENTIONAL",
+            900: "INTENTIONAL", 1000: "INTENTIONAL", 1800: "INTENTIONAL",
+            1801: "INVALID", 2400: "INVALID", 5000: "INVALID",
         }
         for duration, expected in cases.items():
             with self.subTest(duration=duration):
                 self.assertEqual(classify_duration(duration), GestureKind(expected))
 
     def test_custom_timing(self):
-        timing = GestureTiming(intentional_min_ms=450, intentional_max_ms=1000)
+        timing = GestureTiming(intentional_min_ms=450, intentional_max_ms=1000,
+                               activation_min_ms=900, activation_max_ms=1000)
         self.assertEqual(classify_duration(450, timing), GestureKind.INTENTIONAL)
         self.assertEqual(classify_duration(1000, timing), GestureKind.INTENTIONAL)
         self.assertEqual(classify_duration(450), GestureKind.INVALID)
@@ -31,7 +31,7 @@ class GestureClassificationTests(unittest.TestCase):
         for kwargs in (
             {"natural_min_ms": 0}, {"natural_max_ms": 59},
             {"intentional_min_ms": 400}, {"intentional_max_ms": 499},
-            {"activation_min_ms": 900}, {"activation_max_ms": 1499},
+            {"activation_min_ms": 699}, {"activation_max_ms": 1801},
         ):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaises(ValueError):
@@ -40,7 +40,7 @@ class GestureClassificationTests(unittest.TestCase):
     def test_completed_detector_events(self):
         for duration, expected in (
             (200, GestureKind.NATURAL), (700, GestureKind.INTENTIONAL),
-            (1800, GestureKind.ACTIVATION), (5000, GestureKind.INVALID),
+            (1800, GestureKind.INTENTIONAL), (5000, GestureKind.INVALID),
         ):
             with self.subTest(duration=duration):
                 detector = BlinkDetector()
@@ -66,7 +66,9 @@ class GestureClassificationTests(unittest.TestCase):
 
 class SequenceRecognitionTests(unittest.TestCase):
     def setUp(self):
-        self.r = CommandRecognizer()
+        self.r = CommandRecognizer(SequenceTiming(200, 700, 700),
+                                   GestureTiming(intentional_min_ms=500,
+                                                 intentional_max_ms=1800))
         self.t = 0
         self.mode = "ACTIVE"
         self.outputs = []
@@ -187,7 +189,9 @@ class SequenceRecognitionTests(unittest.TestCase):
 
 class EdgeCaseTests(unittest.TestCase):
     def setUp(self):
-        self.r = CommandRecognizer()
+        self.r = CommandRecognizer(SequenceTiming(200, 700, 700),
+                                   GestureTiming(intentional_min_ms=500,
+                                                 intentional_max_ms=1800))
         self.t = 0
         self.mode = "ACTIVE"
         self.results = []
@@ -326,7 +330,9 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertIn("MODE_CHANGED", self.reasons())
 
     def test_b08_startup_closed(self):
-        self.r = CommandRecognizer()
+        self.r = CommandRecognizer(SequenceTiming(200, 700, 700),
+                                   GestureTiming(intentional_min_ms=500,
+                                                 intentional_max_ms=1800))
         self.mode = "SLEEP"
         self.feed("CLOSED", 1800)
         self.finish()
@@ -384,7 +390,9 @@ class EdgeCaseTests(unittest.TestCase):
 
     def simulate_camera(self, intervals):
         # Sample a continuous synthetic timeline without forcing transition frames.
-        self.r = CommandRecognizer()
+        self.r = CommandRecognizer(SequenceTiming(200, 700, 700),
+                                   GestureTiming(intentional_min_ms=500,
+                                                 intentional_max_ms=1800))
         self.results = []
         self.t = 0
         i = 0
@@ -413,6 +421,66 @@ class EdgeCaseTests(unittest.TestCase):
 
     def test_d06_variable_fps(self):
         self.simulate_camera([25, 40, 70, 33, 55, 20])
+
+    
+class PersonalProfileTests(unittest.TestCase):
+    def replay(self, durations, gaps=(), mode="ACTIVE", tail=3100):
+        r = CommandRecognizer()
+        t = 0
+        commands = []
+        def feed(status, length):
+            nonlocal t
+            end = t + length
+            while t < end:
+                result = r.update(status, t, mode)
+                if result.command:
+                    commands.append(result.command)
+                t = min(end, t + 10)
+        feed("OPEN", 100)
+        for i, duration in enumerate(durations):
+            feed("CLOSED", duration)
+            feed("OPEN", gaps[i] if i < len(gaps) else tail)
+        return commands
+
+    def test_activation_samples(self):
+        for duration in (1047, 1312, 1109, 1203, 1328, 1000, 1800):
+            with self.subTest(duration=duration):
+                self.assertEqual(self.replay([duration], mode="SLEEP"),
+                                 [CommandKind.ACTIVATE])
+
+    def test_sleep_rejects(self):
+        for duration in (150, 700, 938, 999, 1801, 1984):
+            with self.subTest(duration=duration):
+                self.assertEqual(self.replay([duration], mode="SLEEP"), [])
+
+    def test_light_samples(self):
+        for a, gap, b in ((1266,1547,1125),(1594,1938,1406),
+                          (1343,1735,1609),(1110,1453,1437),(1375,1765,1453)):
+            with self.subTest(a=a, gap=gap, b=b):
+                self.assertEqual(self.replay([a,b],[gap]),
+                                 [CommandKind.LIGHT_TOGGLE])
+
+    def test_fan_samples(self):
+        for d,g in (([1250,1578,1422],[953,1266]),
+                    ([1203,1250,1203],[1297,1094]),
+                    ([1172,1438,1266],[1281,1562]),
+                    ([1031,1172,1078],[1219,906]),
+                    ([984,1062,968],[1625,1282])):
+            with self.subTest(d=d,g=g):
+                self.assertEqual(self.replay(d,g), [CommandKind.FAN_TOGGLE])
+
+    def test_personal_gap_boundaries(self):
+        for gap in (700,3000):
+            self.assertEqual(self.replay([700,1800],[gap]),
+                             [CommandKind.LIGHT_TOGGLE])
+        for gap in (699,3001):
+            self.assertEqual(self.replay([1000,1000],[gap]), [])
+
+    def test_personal_no_early_command(self):
+        self.assertEqual(self.replay([1000,1000],[1500],tail=3000), [])
+
+    def test_personal_four_blinks(self):
+        self.assertEqual(self.replay([1000]*4,[1500]*3), [])
 
 
 if __name__ == "__main__":
