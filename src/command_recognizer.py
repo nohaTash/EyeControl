@@ -9,7 +9,6 @@ from .blink_detector import BlinkDetector, BlinkEvent, BlinkTiming
 class GestureKind(StrEnum):
     NATURAL = "NATURAL"
     INTENTIONAL = "INTENTIONAL"
-    ACTIVATION = "ACTIVATION"
     INVALID = "INVALID"
 
 
@@ -17,19 +16,21 @@ class GestureKind(StrEnum):
 class GestureTiming:
     natural_min_ms: int = 60
     natural_max_ms: int = 400
-    intentional_min_ms: int = 500
-    intentional_max_ms: int = 900
-    activation_min_ms: int = 1500
-    activation_max_ms: int = 2400
+    intentional_min_ms: int = 700
+    intentional_max_ms: int = 1800
+    activation_min_ms: int = 1000
+    activation_max_ms: int = 1800
 
     def __post_init__(self) -> None:
         if not (
             0 < self.natural_min_ms <= self.natural_max_ms
             < self.intentional_min_ms <= self.intentional_max_ms
-            < self.activation_min_ms <= self.activation_max_ms
+            
+            and self.intentional_min_ms <= self.activation_min_ms
+            <= self.activation_max_ms <= self.intentional_max_ms
         ):
             raise ValueError(
-                "Gesture timing ranges must be positive, ordered and non-overlapping."
+                "Activation must be a subset of the intentional range; natural and intentional must not overlap."
             )
 
 
@@ -40,8 +41,6 @@ def classify_duration(
         return GestureKind.NATURAL
     if timing.intentional_min_ms <= duration_ms <= timing.intentional_max_ms:
         return GestureKind.INTENTIONAL
-    if timing.activation_min_ms <= duration_ms <= timing.activation_max_ms:
-        return GestureKind.ACTIVATION
     return GestureKind.INVALID
 
 
@@ -53,9 +52,9 @@ def classify_gesture(
 
 @dataclass(frozen=True)
 class SequenceTiming:
-    min_gap_ms: int = 200
-    max_gap_ms: int = 700
-    completion_timeout_ms: int = 700
+    min_gap_ms: int = 700
+    max_gap_ms: int = 3000
+    completion_timeout_ms: int = 3000
     max_sample_gap_ms: int = 150
 
     def __post_init__(self):
@@ -151,7 +150,9 @@ class CommandRecognizer:
         start = self.detector.closure_started_at_ms
         gesture = classify_gesture(event, self.gesture_timing) if event else None
         if mode == "SLEEP":
-            if gesture == GestureKind.ACTIVATION:
+            if (gesture == GestureKind.INTENTIONAL and event is not None
+                    and self.gesture_timing.activation_min_ms <= event.duration_ms
+                    <= self.gesture_timing.activation_max_ms):
                 return RecognitionResult(CommandKind.ACTIVATE)
             return RecognitionResult()
 
