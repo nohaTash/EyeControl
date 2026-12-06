@@ -1,4 +1,5 @@
 """EyeControl layout preview; live camera integration follows separately."""
+import base64
 import tkinter as tk
 from tkinter import ttk
 from . import gui_theme as t
@@ -19,6 +20,7 @@ class EyeControlGUI:
         self.worker = CameraWorker()
         self.closing = False
         self.photo = None
+        self.preview_error = None
         self.buttons["start"].configure(state="normal", command=self.start_camera)
         self.buttons["stop"].configure(command=self.stop_camera)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -145,25 +147,52 @@ class EyeControlGUI:
         self.buttons["stop"].configure(state="disabled")
 
     def close(self):
+        if self.closing:
+            return
         self.closing = True
+        self.buttons["start"].configure(state="disabled")
         self.stop_camera()
+        self.root.after(0, self.finish_close)
+
+    def finish_close(self):
+        if self.worker.busy:
+            self.root.after(50, self.finish_close)
+        else:
+            self.root.destroy()
 
     def refresh(self):
-        if self.closing and not self.worker.busy:
-            self.root.destroy()
+        if self.closing:
             return
+        try:
+            self.refresh_preview()
+        finally:
+            if not self.closing:
+                self.root.after(30, self.refresh)
+
+    def refresh_preview(self):
         snapshot = self.worker.latest()
         if snapshot.frame is not None:
             frame = snapshot.frame
             h, w = frame.shape[:2]
             scale = min(max(1, self.preview.winfo_width()-4)/w,
                         max(1, self.preview.winfo_height()-4)/h, 1.0)
-            rgb = cv2.cvtColor(cv2.resize(frame, (max(1, int(w*scale)),
-                              max(1, int(h*scale)))), cv2.COLOR_BGR2RGB)
-            height, width = rgb.shape[:2]
-            ppm = f"P6\\n{width} {height}\\n255\\n".encode("ascii") + rgb.tobytes()
-            self.photo = tk.PhotoImage(data=ppm, format="PPM")
-            self.preview.configure(image=self.photo, text="")
+            try:
+                resized = cv2.resize(frame, (max(1, int(w*scale)),
+                                             max(1, int(h*scale))))
+                ok, encoded = cv2.imencode(".png", resized)
+                if not ok:
+                    raise ValueError("PNG encoding failed")
+                data = base64.b64encode(encoded.tobytes()).decode("ascii")
+                self.photo = tk.PhotoImage(master=self.root, data=data, format="png")
+                self.preview.configure(image=self.photo, text="")
+                self.preview_error = None
+            except (tk.TclError, cv2.error, ValueError) as exc:
+                message = str(exc)
+                if message != self.preview_error:
+                    print(f"EyeControl preview: {message}", flush=True)
+                self.preview_error = message
+                self.preview.configure(image="", text="Preview error: " + message)
+                self.photo = None
         elif not self.worker.busy:
             self.preview.configure(image="", text=snapshot.error or "Camera stopped")
             self.photo = None
@@ -177,7 +206,6 @@ class EyeControlGUI:
             self.buttons["start"].configure(state="normal")
             self.buttons["stop"].configure(state="disabled")
             self.camera_select.configure(state="readonly")
-        self.root.after(30, self.refresh)
 
     def toggle_details(self):
         if self.details.winfo_manager():
