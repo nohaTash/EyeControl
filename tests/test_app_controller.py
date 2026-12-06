@@ -1,0 +1,110 @@
+import unittest
+from unittest.mock import Mock
+from src.app_controller import AppController
+from src.camera_pipeline import CameraSample
+from src.eye_roi import EyeStatus
+from src.command_manager import Device
+from src.command_recognizer import CommandKind
+from src.mode_manager import SystemMode
+
+
+class AppControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.app = AppController()
+        self.pipeline = Mock()
+        self.pipeline.capture.return_value = True
+
+    def start(self):
+        self.app.start(self.pipeline, 0)
+
+    def test_startup(self):
+        s = self.app.state()
+        self.assertFalse(s.running)
+        self.assertEqual(s.mode, "SLEEP")
+        self.assertFalse(s.light)
+        self.assertFalse(s.fan)
+
+    def test_start(self):
+        self.start()
+        self.pipeline.reset.assert_called_once()
+        self.assertTrue(self.app.state().running)
+        self.assertEqual(self.app.state().mode, "SLEEP")
+
+    def test_duplicate_start(self):
+        self.start()
+        with self.assertRaises(RuntimeError):
+            self.app.start(self.pipeline, 1)
+
+    def test_capture(self):
+        self.assertFalse(self.app.capture())
+        self.start()
+        self.assertTrue(self.app.capture())
+        self.assertIn(("CALIBRATION_CAPTURED", None), self.app.drain_events())
+        self.assertEqual(self.app.drain_events(), ())
+
+    def test_frame_state(self):
+        self.start()
+        self.pipeline.process.return_value = CameraSample(
+            object(), EyeStatus.OPEN, None, None, "READY", 40, 25)
+        s = self.app.process(object(), 40)
+        self.assertEqual(s.eye, "OPEN")
+        self.assertEqual(s.fps, 25)
+        self.assertEqual(s.calibration, "READY")
+
+    def test_invalid_frame_stops(self):
+        self.start()
+        self.pipeline.process.return_value = CameraSample(
+            None, EyeStatus.UNKNOWN, None, None, "CAPTURE OPEN", 40, None)
+        s = self.app.process(None, 40)
+        self.assertFalse(s.running)
+        self.assertEqual(s.mode, "SLEEP")
+        self.assertEqual(s.last_event, "CAMERA_DISCONNECTED")
+
+    def test_exception_stops(self):
+        self.start()
+        self.pipeline.process.side_effect = RuntimeError("camera failure")
+        with self.assertRaises(RuntimeError):
+            self.app.process(None, 40)
+        self.assertFalse(self.app.state().running)
+
+    def test_stop_preserves_devices(self):
+        self.start()
+        self.app.virtual.commands.synchronize(True, False)
+        self.app.stop(40)
+        self.assertTrue(self.app.state().light)
+        self.assertEqual(self.app.state().mode, "SLEEP")
+
+    def test_recalibrate(self):
+        self.start()
+        self.assertTrue(self.app.recalibrate(40))
+        self.assertEqual(self.app.state().mode, "SLEEP")
+        self.assertEqual(self.app.state().calibration, "CAPTURE OPEN")
+        self.assertEqual(self.pipeline.reset.call_count, 2)
+
+    def test_pending_ack_after_stop(self):
+        self.start()
+        c = self.app.virtual
+        outcome = c.commands.request(CommandKind.LIGHT_TOGGLE, SystemMode.ACTIVE, 10)
+        self.assertTrue(c.actuators.send(outcome.command, 10))
+        self.assertEqual(self.app.state().pending, "LIGHT_ON")
+        self.app.stop(20)
+        self.assertFalse(self.app.tick(50).light)
+        s = self.app.tick(110)
+        self.assertTrue(s.light)
+        self.assertIsNone(s.pending)
+        self.assertIn(("CONFIRMED", "LIGHT_ON"), self.app.drain_events())
+
+    def test_monotonic(self):
+        self.start()
+        self.app.stop(40)
+        with self.assertRaises(ValueError):
+            self.app.tick(39)
+
+    def test_tick_while_running_rejected(self):
+        self.start()
+        with self.assertRaises(RuntimeError):
+            self.app.tick(40)
+
+
+if __name__ == "__main__":
+    unittest.main()
