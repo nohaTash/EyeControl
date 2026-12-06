@@ -2,6 +2,8 @@
 import tkinter as tk
 from tkinter import ttk
 from . import gui_theme as t
+from .camera_worker import CameraWorker
+import cv2
 
 
 class EyeControlGUI:
@@ -14,6 +16,13 @@ class EyeControlGUI:
         self.values = {}
         self.buttons = {}
         self.build()
+        self.worker = CameraWorker()
+        self.closing = False
+        self.photo = None
+        self.buttons["start"].configure(state="normal", command=self.start_camera)
+        self.buttons["stop"].configure(command=self.stop_camera)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.after(30, self.refresh)
 
     def label(self, parent, text, size=11, color=t.TEXT, bold=False, bg=t.PANEL):
         return tk.Label(parent, text=text, bg=bg, fg=color,
@@ -118,8 +127,57 @@ class EyeControlGUI:
         self.activity.pack(fill="x", pady=5)
         footer = tk.Frame(root, bg=t.BG, padx=18, pady=4)
         footer.pack(fill="x")
-        self.label(footer, "EyeControl v1.0 | Layout preview", 9, t.MUTED, bg=t.BG).pack(side="left")
+        self.label(footer, "EyeControl v1.0 | Camera preview", 9, t.MUTED, bg=t.BG).pack(side="left")
         self.label(footer, "Offline | Virtual Devices", 9, t.MUTED, bg=t.BG).pack(side="right")
+
+    def start_camera(self):
+        if self.worker.busy:
+            return
+        mode = self.camera_mode.get().lower()
+        self.worker.start(mode, index=0, roi=(.3, .3, .7, .7) if mode == "glasses" else None)
+        self.buttons["start"].configure(state="disabled")
+        self.buttons["stop"].configure(state="normal")
+        self.camera_select.configure(state="disabled")
+        self.preview.configure(image="", text="Starting camera...")
+
+    def stop_camera(self):
+        self.worker.stop()
+        self.buttons["stop"].configure(state="disabled")
+
+    def close(self):
+        self.closing = True
+        self.stop_camera()
+
+    def refresh(self):
+        if self.closing and not self.worker.busy:
+            self.root.destroy()
+            return
+        snapshot = self.worker.latest()
+        if snapshot.frame is not None:
+            frame = snapshot.frame
+            h, w = frame.shape[:2]
+            scale = min(max(1, self.preview.winfo_width()-4)/w,
+                        max(1, self.preview.winfo_height()-4)/h, 1.0)
+            rgb = cv2.cvtColor(cv2.resize(frame, (max(1, int(w*scale)),
+                              max(1, int(h*scale)))), cv2.COLOR_BGR2RGB)
+            height, width = rgb.shape[:2]
+            ppm = f"P6\\n{width} {height}\\n255\\n".encode("ascii") + rgb.tobytes()
+            self.photo = tk.PhotoImage(data=ppm, format="PPM")
+            self.preview.configure(image=self.photo, text="")
+        elif not self.worker.busy:
+            self.preview.configure(image="", text=snapshot.error or "Camera stopped")
+            self.photo = None
+        if snapshot.state is not None:
+            fps = snapshot.state.fps
+            self.values["fps"].configure(text=f"FPS: {fps:.1f}" if fps is not None else "FPS: --")
+            self.values["eye"].configure(text=f"Eye: {snapshot.state.eye}")
+            self.values["tracking"].configure(text="Tracking: " + ("INVALID" if snapshot.state.eye == "UNKNOWN" else "VALID"))
+            self.values["calibration"].configure(text=f"Calibration: {snapshot.state.calibration}")
+        if not self.worker.busy and not self.closing:
+            self.buttons["start"].configure(state="normal")
+            self.buttons["stop"].configure(state="disabled")
+            self.camera_select.configure(state="readonly")
+        self.root.after(30, self.refresh)
 
     def toggle_details(self):
         if self.details.winfo_manager():
