@@ -70,20 +70,21 @@ class SerialTransport:
             return not worker.is_alive()
         return True
 
-    def _send(self, data, generation, *, state_request=False):
+    def _send(self, data, generation, *, state_request=False, expires_at_ms=None):
         with self._lock:
             if not self._connected or self._stop.is_set():
                 return False
             if generation is not None and generation != self._generation:
                 return False
             try:
-                self._outgoing.put_nowait((data, state_request))
+                self._outgoing.put_nowait((data, state_request, expires_at_ms))
                 return True
             except Full:
                 return False
 
-    def send_command(self, command_id, action, *, generation=None):
-        return self._send(encode_command(command_id, action), generation)
+    def send_command(self, command_id, action, *, generation=None, expires_at_ms=None):
+        return self._send(encode_command(command_id, action), generation,
+                          expires_at_ms=expires_at_ms)
 
     def request_state(self, *, generation=None):
         return self._send(encode_get_state(), generation, state_request=True)
@@ -107,7 +108,8 @@ class SerialTransport:
             kind, message, error, self._generation, monotonic_ns() // 1_000_000))
 
     def _receive(self, device, parser):
-        chunk = device.read(min(device.in_waiting, 4096))
+        waiting = device.in_waiting
+        chunk = device.read(min(waiting, 4096))
         for result in parser.feed(chunk):
             with self._lock:
                 if self._stop.is_set():
@@ -120,15 +122,18 @@ class SerialTransport:
                     self._generation += 1
                     self._outgoing = Queue(maxsize=64)
                 self._emit("MESSAGE", message=result.message)
+        return waiting <= len(chunk) and not parser.in_progress
 
     def _write_next(self, device):
         with self._lock:
             if self._stop.is_set():
                 return
             try:
-                data, state_request = self._outgoing.get_nowait()
+                data, state_request, expires_at_ms = self._outgoing.get_nowait()
             except Empty:
                 return
+        if expires_at_ms is not None and monotonic_ns() // 1_000_000 >= expires_at_ms:
+            return
         if not self._stop.is_set():
             if device.write(data) != len(data):
                 raise OSError("Incomplete serial write")
@@ -153,8 +158,8 @@ class SerialTransport:
                 self._emit("CONNECTED")
             while not self._stop.is_set():
                 # Process buffered restart notifications before taking queued writes.
-                self._receive(device, parser)
-                self._write_next(device)
+                if self._receive(device, parser):
+                    self._write_next(device)
                 self._stop.wait(.01)
         except Exception as exc:
             error = str(exc) or type(exc).__name__

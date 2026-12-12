@@ -49,6 +49,13 @@ class CommandManager:
             raise ValueError("Expected confirmed boolean states")
         self._states = {Device.LIGHT: light_on, Device.FAN: fan_on}
 
+    def synchronize_light(self, light_on):
+        if self.pending is not None:
+            raise RuntimeError("Cannot synchronize while command pending")
+        if type(light_on) is not bool:
+            raise ValueError("Expected confirmed boolean state")
+        self._states[Device.LIGHT] = light_on
+
     def tick(self, now):
         if self._previous_ms is not None and now < self._previous_ms:
             raise ValueError("Timestamps must be monotonic")
@@ -97,6 +104,17 @@ class CommandManager:
             return CommandOutcome(command, "EXECUTION_UNCONFIRMED")
         self._states[command.device] = on
         return CommandOutcome(command, "CONFIRMED")
+
+    def reject(self, command_id, now, reason="COMMAND_REJECTED"):
+        """Clear a matching command that was rejected before execution."""
+        expired = self.tick(now)
+        if expired.reason:
+            return expired
+        command = self.pending
+        if command is None or command.command_id != command_id:
+            return CommandOutcome(reason="UNMATCHED_ERROR")
+        self.pending = None
+        return CommandOutcome(command, reason)
 
     def disconnected(self):
         self.pending = None

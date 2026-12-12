@@ -40,3 +40,39 @@ Commands executed from `E:\EyeControl`:
 Hardware controller, sensor management, application and GUI integration,
 firmware and final validation are pending. Physical serial startup, DTR/RTS,
 ESP-NOW traffic, raw LDR behavior and GPIO output require bench verification.
+
+## Phase B · Hardware controller
+
+Phase A commit: `ce48ca4`.
+
+- `src/hardware_controller.py` owns Protocol V1 gateway readiness and routes
+  device command outcomes through `src/command_manager.py`. It keeps the
+  hardware fan unavailable and the LED unknown until synchronizing. An
+  explicit pre-execution ERROR retains confirmed state. Timeout or uncertain
+  execution invalidates state and schedules a new state request.
+- `src/serial_transport.py` drops locally queued device commands when their
+  acknowledgement deadline has passed. The transport reads a complete
+  receive frame and drains the current read backlog before writing.
+  `src/serial_protocol.py` now exposes whether framing is in progress.
+- `tests/test_hardware_controller.py` and `tests/test_serial_transport.py`
+  cover gateway boot, reconnect, command expiry, ACK/ERROR matching,
+  fail-closed liveness and ordering.
+
+Liveness probes use the existing GET_STATE at 2000 ms intervals while idle.
+Each probe has a 2000 ms total enqueue-to-response deadline. One missed probe
+closes the serial session and requires manual reconnect. A probe and a
+device command are mutually exclusive. An ACK deadline is measured from
+enqueue with no replay. No startup delay is imposed. The connection starts
+a probe, and a READY event starts a new gateway generation and a new probe.
+
+Protocol V1 has no request identifier in STATE. The laptop allows a single
+outstanding GET_STATE, accepts STATE only after a write event within its
+deadline, ignores unsolicited replies, and closes the session on probe
+timeout. This assumes the gateway emits its GET_STATE response in serial
+order in the same boot session. V1 cannot intrinsically distinguish a
+duplicate or arbitrarily delayed STATE that arrives within a later valid
+reply window. Verify prompt, ordered replies on the gateway during bench
+testing. DTR/RTS reset behavior and actual timing remain unverified.
+
+The full regression command above ran in both environments. Laptop
+`239 passed, 0 failed`. Glasses `239 passed, 0 failed`.

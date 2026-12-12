@@ -125,6 +125,10 @@ class LineBuffer:
         self._buffer = bytearray()
         self._discard = False
 
+    @property
+    def in_progress(self):
+        return bool(self._buffer) or self._discard
+
     def feed(self, chunk):
         results = []
         for byte in chunk:

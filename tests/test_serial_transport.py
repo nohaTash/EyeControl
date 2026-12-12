@@ -245,6 +245,18 @@ class TransportTests(unittest.TestCase):
                          ["CONNECTED", "STATE_REQUEST_SENT", "MESSAGE"])
         self.assertEqual(events[-1].message["type"], "STATE")
 
+    def test_partial_frame_precedes_state_write_and_expired_command_drops(self):
+        device = self.start()
+        device.inject(b'{"type":"STATE",')
+        self.wait_for(lambda: not device.in_waiting)
+        self.assertTrue(self.transport.send_command(ID, "LIGHT_ON", expires_at_ms=0))
+        self.assertTrue(self.transport.request_state())
+        device.inject(b'"light":true}\n')
+        events = self.events(3)
+        self.assertEqual([event.kind for event in events],
+                         ["CONNECTED", "MESSAGE", "STATE_REQUEST_SENT"])
+        self.assertEqual(device.writes, [encode_get_state()])
+
 
 if __name__ == "__main__":
     unittest.main()
