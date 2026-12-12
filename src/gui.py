@@ -57,6 +57,7 @@ class EyeControlGUI:
         self.label(brand, "EyeControl", 23, t.ACCENT, True, t.BG).pack(anchor="w")
         self.label(brand, "Assistive Environment Control", 10, t.MUTED, bg=t.BG).pack(anchor="w")
         self.value(header, "transport", "SIMULATION", color=t.ACCENT, bg=t.BG).pack(side="right", padx=10)
+        self.value(header, "gateway", "Virtual Gateway: Connected", color=t.SUCCESS, bg=t.BG).pack(side="right", padx=10)
         self.value(header, "mode", "SLEEP", size=15, color=t.MUTED, bold=True, bg=t.BG).pack(side="right")
 
         body = tk.Frame(root, bg=t.BG)
@@ -214,6 +215,8 @@ class EyeControlGUI:
             self.values["tracking"].configure(text="Tracking: " + ("INVALID" if snapshot.state.eye == "UNKNOWN" else "VALID"))
             self.values["calibration"].configure(text=f"Calibration: {snapshot.state.calibration}")
         state = snapshot.state
+        if state is not None:
+            self.update_system_status(state)
         running = bool(self.worker.busy and state and state.running
                        and str(self.buttons["stop"].cget("state")) != "disabled")
         available = running and snapshot.calibration_pending is None
@@ -232,6 +235,24 @@ class EyeControlGUI:
             self.buttons["start"].configure(state="normal")
             self.buttons["stop"].configure(state="disabled")
             self.camera_select.configure(state="readonly")
+
+    def update_system_status(self, state):
+        mode_color = {"SLEEP": t.MUTED, "ACTIVE": t.SUCCESS,
+                      "TRACKING_PAUSED": t.WARNING}.get(state.mode, t.WARNING)
+        self.values["mode"].configure(text=state.mode.replace("_", " "), fg=mode_color)
+        for key, value in (("light", state.light), ("fan", state.fan)):
+            label, color = ("UNKNOWN", t.WARNING) if value is None else (
+                ("ON", t.SUCCESS) if value else ("OFF", t.MUTED))
+            self.values[key].configure(text=label, fg=color)
+        self.values["sequence"].configure(text=f"Sequence count: {state.sequence_count}")
+        self.values["command"].configure(text=f"Last command: {state.last_command or '--'}")
+        color = {"IDLE": t.MUTED, "WAITING_ACK": t.WARNING,
+                 "CONFIRMED": t.SUCCESS}.get(state.execution, t.ERROR)
+        self.values["execution"].configure(
+            text="Execution: " + state.execution.replace("_", " ").title(), fg=color)
+        self.values["gateway"].configure(
+            text="Virtual Gateway: " + ("Connected" if state.connected else "Disconnected"),
+            fg=t.SUCCESS if state.connected else t.ERROR)
 
     def toggle_details(self):
         if self.details.winfo_manager():
