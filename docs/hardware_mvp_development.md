@@ -76,3 +76,20 @@ testing. DTR/RTS reset behavior and actual timing remain unverified.
 
 The full regression command above ran in both environments. Laptop
 `239 passed, 0 failed`. Glasses `239 passed, 0 failed`.
+
+## Phase C · LDR sensor management
+
+Phase B commit: `cb7f17d`.
+
+- `src/sensor_manager.py` validates integer readings in 0–4095, records
+  the receipt time, and expires the value at 5000 ms. A negative
+  SENSOR_STATUS invalidates the value immediately. A positive status
+  waits for an actual reading after invalidation. Any subsequent valid
+  reading recovers availability, including zero.
+- `src/hardware_controller.py` routes validated sensor events by gateway
+  generation. Restart and disconnect clear the sensor history. LDR status
+  and freshness have no effect on gateway liveness or LED control.
+- `tests/test_sensor_manager.py` covers the value and timeout boundaries,
+  invalid input, status transitions, reset and recovery.
+
+Full regression from both environments: `245 passed, 0 failed` each.

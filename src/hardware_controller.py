@@ -1,6 +1,7 @@
 """Single-owner controller for the Protocol V1 gateway."""
 from .command_manager import CommandManager, CommandOutcome
 from .command_recognizer import CommandKind
+from .sensor_manager import SensorManager
 from .serial_transport import SerialTransport
 
 
@@ -12,6 +13,7 @@ class HardwareController:
     def __init__(self, transport=None):
         self.transport = transport if transport is not None else SerialTransport()
         self.commands = CommandManager()
+        self.sensor = SensorManager()
         self.connection = "DISCONNECTED"
         self.port = None
         self.synchronized = False
@@ -70,6 +72,7 @@ class HardwareController:
         if self.commands.pending is not None:
             self._notice("EXECUTION_UNCONFIRMED", self.commands.pending.action)
         self.commands.disconnected()
+        self.sensor.reset()
         self.synchronized = False
         self._generation = None
         self._probe_due_ms = None
@@ -135,6 +138,10 @@ class HardwareController:
         elif kind == "ACK":
             return self.commands.acknowledge(
                 message["command_id"], message["device"], message["on"], message["success"], now)
+        elif kind == "SENSOR":
+            self.sensor.accept(message["ldr"], received_ms)
+        elif kind == "SENSOR_STATUS":
+            self.sensor.set_available(message["available"])
         elif kind == "ERROR":
             self.last_error = message["code"]
             self._notice("GATEWAY_ERROR", message["code"])
