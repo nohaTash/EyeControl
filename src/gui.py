@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 from . import gui_theme as t
 from .camera_worker import CameraWorker
+from .feedback_manager import FeedbackManager
 import cv2
 
 
@@ -17,7 +18,10 @@ class EyeControlGUI:
         self.values = {}
         self.buttons = {}
         self.build()
-        self.worker = CameraWorker()
+        self.feedback = FeedbackManager()
+        self.muted = False
+        self.worker = CameraWorker(feedback=self.feedback)
+        self.buttons["sound"].configure(state="normal", command=self.toggle_sound)
         self.closing = False
         self.photo = None
         self.preview_error = None
@@ -119,7 +123,7 @@ class EyeControlGUI:
 
         voice = self.panel(root, "Voice Feedback")
         voice.pack(fill="x", padx=18, pady=(0, 8))
-        self.value(voice, "voice", "Audio integration pending", color=t.MUTED).pack(side="left")
+        self.value(voice, "voice", "Ready", color=t.MUTED).pack(side="left")
         self.button(voice, "sound", "Sound ON").pack(side="right")
 
         diagnostics = tk.Frame(root, bg=t.PANEL, padx=14, pady=6)
@@ -141,6 +145,18 @@ class EyeControlGUI:
         footer.pack(fill="x")
         self.label(footer, "EyeControl v1.0 | Camera preview", 9, t.MUTED, bg=t.BG).pack(side="left")
         self.label(footer, "Offline | Virtual Devices", 9, t.MUTED, bg=t.BG).pack(side="right")
+
+    def toggle_sound(self):
+        self.muted = not self.muted
+        self.feedback.set_muted(self.muted)
+        self.buttons["sound"].configure(text="Sound OFF" if self.muted else "Sound ON")
+
+    def refresh_voice(self):
+        error = self.feedback.last_error
+        message = self.feedback.last_message or "Ready"
+        self.values["voice"].configure(
+            text="Audio error: " + error if error else message,
+            fg=t.ERROR if error else t.MUTED)
 
     def start_camera(self):
         if self.worker.busy:
@@ -175,6 +191,8 @@ class EyeControlGUI:
     def finish_close(self):
         if self.worker.busy:
             self.root.after(50, self.finish_close)
+        elif not self.feedback.close(timeout=0):
+            self.root.after(50, self.finish_close)
         else:
             self.root.destroy()
 
@@ -183,6 +201,7 @@ class EyeControlGUI:
             return
         try:
             self.refresh_preview()
+            self.refresh_voice()
         finally:
             if not self.closing:
                 self.root.after(30, self.refresh)
