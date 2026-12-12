@@ -141,7 +141,9 @@ class AppController:
         if self.virtual.mode_manager.mode != mode:
             self._event(self.virtual.mode_manager.reason)
         if result.cancelled and result.reason and result.reason != self.virtual.mode_manager.reason:
-            self._event(result.reason)
+            # Recognition cancellation is not a mode-transition audio alert.
+            code = "SEQUENCE_TRACKING_LOST" if result.reason == "TRACKING_LOST" else result.reason
+            self._event(code)
         self._outcomes(outcomes)
         return self.state()
 
