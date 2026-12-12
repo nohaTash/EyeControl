@@ -21,6 +21,8 @@ class AppState:
     last_event: str | None
     connected: bool
     transport: str = "VIRTUAL"
+    last_command: str | None = None
+    execution: str = "IDLE"
 
 
 class AppController:
@@ -33,6 +35,8 @@ class AppController:
         self.log = deque(maxlen=200)
         self.events = deque(maxlen=200)
         self.last_event = None
+        self.last_command = None
+        self.execution = "IDLE"
         self.previous_ms = None
 
     def _time(self, now):
@@ -54,6 +58,14 @@ class AppController:
         for outcome in outcomes:
             if outcome.reason:
                 self._event(outcome.reason, outcome.command.action if outcome.command else None)
+                if outcome.command is not None:
+                    self.last_command = outcome.command.action
+                    self.execution = {"READY": "WAITING_ACK", "CONFIRMED": "CONFIRMED",
+                                      "ACK_TIMEOUT": "ACK_TIMEOUT",
+                                      "EXECUTION_UNCONFIRMED": "EXECUTION_UNCONFIRMED"}.get(
+                                          outcome.reason, outcome.reason)
+                elif outcome.reason in ("STATE_UNKNOWN", "BUSY", "NOT_ACTIVE", "INVALID_COMMAND"):
+                    self.execution = outcome.reason
 
     def _sleep(self, now):
         self.virtual.mode_manager.camera_disconnected(now)
@@ -131,6 +143,12 @@ class AppController:
     def state(self):
         c = self.virtual
         s = self.sample
+        pending = c.commands.pending
+        execution = self.execution
+        if pending is not None:
+            execution = "WAITING_ACK"
+        elif execution == "WAITING_ACK":
+            execution = "EXECUTION_UNCONFIRMED"
         return AppState(self.running, c.mode_manager.mode.value,
                         s.status.value if s else EyeStatus.UNKNOWN.value,
                         s.calibration if s else "CAPTURE OPEN",
@@ -139,4 +157,6 @@ class AppController:
                         c.mode_manager.recognizer.count,
                         s.fps if s else None,
                         s.prediction.inference_ms if s and s.prediction else None,
-                        self.last_event, c.actuators.connected)
+                        self.last_event, c.actuators.connected,
+                        last_command=pending.action if pending else self.last_command,
+                        execution=execution)
