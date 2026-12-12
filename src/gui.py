@@ -23,6 +23,8 @@ class EyeControlGUI:
         self.preview_error = None
         self.buttons["start"].configure(state="normal", command=self.start_camera)
         self.buttons["stop"].configure(command=self.stop_camera)
+        for action in ("open", "closed", "reset"):
+            self.buttons[action].configure(command=lambda a=action: self.calibrate(a))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(30, self.refresh)
 
@@ -82,6 +84,7 @@ class EyeControlGUI:
                            ("reset", "Recalibrate")):
             self.button(controls, key, title).pack(side="left", padx=(0, 5))
         self.value(camera, "calibration", "Calibration: Not started", color=t.WARNING).pack(anchor="w")
+        self.value(camera, "calibration_message", "", color=t.MUTED).pack(anchor="w")
         metrics = tk.Frame(camera, bg=t.PANEL)
         metrics.pack(fill="x", pady=(5, 0))
         for key, title in (("eye", "Eye: UNKNOWN"), ("tracking", "Tracking: INVALID"),
@@ -142,8 +145,16 @@ class EyeControlGUI:
         self.camera_select.configure(state="disabled")
         self.preview.configure(image="", text="Starting camera...")
 
+    def calibrate(self, action):
+        if self.worker.request_calibration(action):
+            for key in ("open", "closed", "reset"):
+                self.buttons[key].configure(state="disabled")
+            self.values["calibration_message"].configure(text="Preparing calibration...")
+
     def stop_camera(self):
         self.worker.stop()
+        for key in ("open", "closed", "reset"):
+            self.buttons[key].configure(state="disabled")
         self.buttons["stop"].configure(state="disabled")
 
     def close(self):
@@ -202,6 +213,21 @@ class EyeControlGUI:
             self.values["eye"].configure(text=f"Eye: {snapshot.state.eye}")
             self.values["tracking"].configure(text="Tracking: " + ("INVALID" if snapshot.state.eye == "UNKNOWN" else "VALID"))
             self.values["calibration"].configure(text=f"Calibration: {snapshot.state.calibration}")
+        state = snapshot.state
+        running = bool(self.worker.busy and state and state.running
+                       and str(self.buttons["stop"].cget("state")) != "disabled")
+        available = running and snapshot.calibration_pending is None
+        for key, stage in (("open", "CAPTURE OPEN"), ("closed", "CAPTURE CLOSED"), ("reset", None)):
+            enabled = available and (stage is None or state.calibration == stage)
+            self.buttons[key].configure(state="normal" if enabled else "disabled")
+        if running and snapshot.calibration_pending:
+            seconds = (snapshot.calibration_remaining_ms + 999) // 1000
+            action = snapshot.calibration_pending
+            message = ("Recalibrating..." if action == "reset" else
+                       f"Keep eye {action} - capture in {seconds}s")
+        else:
+            message = snapshot.calibration_message or "" if running else ""
+        self.values["calibration_message"].configure(text=message)
         if not self.worker.busy and not self.closing:
             self.buttons["start"].configure(state="normal")
             self.buttons["stop"].configure(state="disabled")
