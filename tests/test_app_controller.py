@@ -3,6 +3,7 @@ from unittest.mock import Mock
 from src.app_controller import AppController
 from src.camera_pipeline import CameraSample
 from src.eye_roi import EyeStatus
+from src.eye_presence import PresenceResult
 from src.command_manager import Device
 from src.command_recognizer import CommandKind
 from src.mode_manager import SystemMode
@@ -153,6 +154,46 @@ class AppControllerTests(unittest.TestCase):
         self.assertIsNone(s.light)
         self.assertIsNone(s.fan)
         self.assertEqual(s.execution, "EXECUTION_UNCONFIRMED")
+
+    def test_timestamped_activity(self):
+        self.start()
+        self.app.capture()
+        entries = self.app.state().activity_log
+        self.assertEqual([e[1] for e in entries], ["CAMERA_STARTED", "CALIBRATION_CAPTURED"])
+        self.assertRegex(entries[0][0], r"^\d{2}:\d{2}:\d{2}\.\d{3}$")
+        self.app.drain_events()
+        self.assertEqual(self.app.state().activity_log, entries)
+
+    def test_activity_limit(self):
+        for i in range(205):
+            self.app._event("TEST", str(i))
+        entries = self.app.state().activity_log
+        self.assertEqual(len(entries), 200)
+        self.assertEqual(entries[0][2], "5")
+        self.assertEqual(entries[-1][2], "204")
+
+    def test_presence_diagnostics(self):
+        self.start()
+        presence = PresenceResult(open_score=.4, closed_score=.2,
+                                  reason="Low score", matching_ms=2.5)
+        self.pipeline.process.return_value = CameraSample(
+            object(), EyeStatus.UNKNOWN, None, presence, "READY", 40, 25)
+        s = self.app.process(object(), 40)
+        self.assertEqual((s.open_score, s.closed_score, s.matching_ms), (.4, .2, 2.5))
+        self.assertEqual(s.tracking_reason, "Low score")
+        self.app.stop(50)
+        self.assertIsNone(self.app.state().matching_ms)
+
+    def test_tracking_transition_events(self):
+        self.start()
+        for now, eye in [(40, EyeStatus.OPEN), (80, EyeStatus.UNKNOWN),
+                         (120, EyeStatus.UNKNOWN), (160, EyeStatus.OPEN)]:
+            self.pipeline.process.return_value = CameraSample(
+                object(), eye, None, None, "READY", now, 25)
+            self.app.process(object(), now)
+        codes = [e[1] for e in self.app.state().activity_log]
+        self.assertEqual(codes.count("EYE_TRACKING_LOST"), 1)
+        self.assertEqual(codes.count("EYE_TRACKING_RECOVERED"), 1)
 
     def test_monotonic(self):
         self.start()
