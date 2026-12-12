@@ -195,6 +195,46 @@ class AppControllerTests(unittest.TestCase):
         self.assertEqual(codes.count("EYE_TRACKING_LOST"), 1)
         self.assertEqual(codes.count("EYE_TRACKING_RECOVERED"), 1)
 
+    def feed_eye(self, now, eye, calibration="READY"):
+        self.pipeline.process.return_value = CameraSample(
+            object(), eye, None, None, calibration, now, 25)
+        return self.app.process(object(), now)
+
+    def test_calibration_unknown_has_no_tracking_alert(self):
+        self.start()
+        for now, stage in [(40, "CAPTURE OPEN"), (80, "CAPTURE CLOSED"),
+                           (120, "READY")]:
+            self.feed_eye(now, EyeStatus.UNKNOWN, stage)
+        codes = [code for code, _ in self.app.drain_events()]
+        self.assertNotIn("TRACKING_LOST", codes)
+        self.assertEqual(self.app.state().mode, "SLEEP")
+
+    def test_active_tracking_alert_once_and_recovery(self):
+        self.start()
+        for now in range(40, 121, 40):
+            self.feed_eye(now, EyeStatus.OPEN)
+        for now in range(160, 1361, 40):
+            self.feed_eye(now, EyeStatus.CLOSED)
+        for now in (1400, 1440, 1480):
+            self.feed_eye(now, EyeStatus.OPEN)
+        self.assertEqual(self.app.state().mode, "ACTIVE")
+        for now in (1520, 1560, 1600):
+            self.feed_eye(now, EyeStatus.UNKNOWN)
+        self.assertEqual(self.app.state().mode, "TRACKING_PAUSED")
+        for now in (1640, 1680, 1720):
+            self.feed_eye(now, EyeStatus.OPEN)
+        self.assertEqual(self.app.state().mode, "ACTIVE")
+        codes = [code for code, _ in self.app.drain_events()]
+        self.assertEqual(codes.count("TRACKING_LOST"), 1)
+        self.assertEqual(codes.count("TRACKING_RECOVERED"), 1)
+
+    def test_recalibration_unknown_has_no_tracking_alert(self):
+        self.start()
+        self.feed_eye(40, EyeStatus.OPEN)
+        self.app.recalibrate(80)
+        self.feed_eye(120, EyeStatus.UNKNOWN, "CAPTURE OPEN")
+        self.assertNotIn(("TRACKING_LOST", None), self.app.drain_events())
+
     def test_monotonic(self):
         self.start()
         self.app.stop(40)
