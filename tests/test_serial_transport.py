@@ -1,6 +1,6 @@
 """Transport tests with a deterministic fake serial device."""
 import unittest
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic, sleep
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -194,6 +194,56 @@ class TransportTests(unittest.TestCase):
         events = self.transport.poll(2048)
         self.assertEqual(events[-1].kind, "DISCONNECTED")
         self.assertIn("overflow", events[-1].error)
+
+    def test_ready_discards_pending_writes_and_rejects_old_generation(self):
+        read_entered, allow_read = Event(), Event()
+
+        class PausedRead(FakeSerial):
+            @property
+            def in_waiting(self):
+                read_entered.set()
+                if not allow_read.wait(2):
+                    raise TimeoutError("Test did not release read")
+                return super().in_waiting
+
+        device = PausedRead()
+        transport = SerialTransport(lambda **kwargs: device)
+        self.addCleanup(transport.disconnect)
+        self.addCleanup(allow_read.set)
+        transport.connect("COM3")
+        self.assertTrue(read_entered.wait(2))
+        connected, = transport.poll()
+        self.assertEqual(connected.kind, "CONNECTED")
+        self.assertTrue(transport.send_command(ID, "LIGHT_ON", generation=connected.generation))
+        device.inject(b'{"type":"READY","version":1}\n')
+        allow_read.set()
+
+        events = []
+        self.wait_for(lambda: events.extend(transport.poll()) or events)
+        ready, = events
+        self.assertEqual(ready.message["type"], "READY")
+        self.assertFalse(transport.request_state(generation=connected.generation))
+        self.assertTrue(transport.request_state(generation=ready.generation))
+        self.wait_for(lambda: device.writes)
+        self.assertEqual(device.writes, [encode_get_state()])
+
+    def test_state_write_event_precedes_response(self):
+        class RespondingSerial(FakeSerial):
+            def write(self, data):
+                self.inject(b'{"type":"STATE","light":false}\n')
+                return super().write(data)
+
+        device = RespondingSerial()
+        transport = SerialTransport(lambda **kwargs: device)
+        self.addCleanup(transport.disconnect)
+        transport.connect("COM3")
+        self.wait_for(lambda: transport.connected)
+        self.assertTrue(transport.request_state())
+        events = []
+        self.wait_for(lambda: events.extend(transport.poll()) or len(events) >= 3)
+        self.assertEqual([event.kind for event in events],
+                         ["CONNECTED", "STATE_REQUEST_SENT", "MESSAGE"])
+        self.assertEqual(events[-1].message["type"], "STATE")
 
 
 if __name__ == "__main__":
