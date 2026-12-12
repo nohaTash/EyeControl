@@ -24,8 +24,9 @@ class WorkerSnapshot:
 
 class CameraWorker:
     def __init__(self, controller=None, capture_factory=cv2.VideoCapture,
-                 classifier_factory=EyeClassifier, locator_factory=None):
+                 classifier_factory=EyeClassifier, locator_factory=None, feedback=None):
         self.controller = controller if controller is not None else AppController()
+        self.feedback = feedback
         self.capture_factory = capture_factory
         self.classifier_factory = classifier_factory
         self.locator_factory = locator_factory
@@ -51,6 +52,14 @@ class CameraWorker:
                 request[0] if request else None,
                 max(0, request[1] - now_ms()) if request else 0,
                 self._calibration_message)
+
+    def _dispatch_feedback(self):
+        for code, action in self.controller.drain_events():
+            if self.feedback is not None:
+                try:
+                    self.feedback.submit(code, action)
+                except Exception as exc:
+                    self.controller._event("AUDIO_ERROR", str(exc))
 
     def request_calibration(self, action):
         expected = {"open": "CAPTURE OPEN", "closed": "CAPTURE CLOSED"}
@@ -146,6 +155,7 @@ class CameraWorker:
                 if not state.running:
                     raise RuntimeError("Camera returned an invalid frame")
                 self._complete_capture(request, state)
+                self._dispatch_feedback()
                 if request is None:
                     self._publish(self.controller.sample.frame, state)
                 else:
@@ -176,4 +186,5 @@ class CameraWorker:
                 sleep(.01)
             with self._lock:
                 self._request = None
+            self._dispatch_feedback()
             self._publish(state=self.controller.state(), error=error)
