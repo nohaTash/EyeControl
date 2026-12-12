@@ -117,3 +117,21 @@ Phase C commit: `dcec419`.
   activation.
 
 Full regression from both environments: `249 passed, 0 failed` each.
+
+## Phase E · Tkinter controls
+
+Phase D commit: `34d8f55`.
+
+- `src/gui.py` adds the device mode selector, explicit COM selection,
+  connect and disconnect, gateway synchronization, physical Light and
+  unavailable Fan states, LDR value and freshness, and serial diagnostics.
+  The existing preview, calibration, activity log and dark theme remain
+  in the interface. Device control comes from blink recognition.
+- `tests/test_gui.py` renders the Tk widgets with mocked workers. It
+  verifies Simulation defaults, explicit port selection, raw ADC zero,
+  unavailable Fan, and requests for nonblocking shutdown.
+
+The restricted test runner could read Tcl files but failed to initialize
+Tcl. Running the same unittest command with access to the installed Tcl
+runtime exercised all four Tk tests. Full results were
+`253 passed, 0 failed, 0 skipped` in each environment.

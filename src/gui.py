@@ -1,4 +1,4 @@
-"""EyeControl layout preview; live camera integration follows separately."""
+"""Tkinter interface for EyeControl camera, simulation and gateway control."""
 import base64
 import tkinter as tk
 from tkinter import ttk
@@ -28,6 +28,10 @@ class EyeControlGUI:
         self.displayed_log = ()
         self.buttons["start"].configure(state="normal", command=self.start_camera)
         self.buttons["stop"].configure(command=self.stop_camera)
+        self.device_select.bind("<<ComboboxSelected>>", self.select_transport)
+        self.buttons["discover"].configure(command=lambda: self.worker.request_gateway("discover"))
+        self.buttons["connect"].configure(command=self.connect_gateway)
+        self.buttons["disconnect"].configure(command=lambda: self.worker.request_gateway("disconnect"))
         for action in ("open", "closed", "reset"):
             self.buttons[action].configure(command=lambda a=action: self.calibrate(a))
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -64,6 +68,22 @@ class EyeControlGUI:
         self.value(header, "transport", "SIMULATION", color=t.ACCENT, bg=t.BG).pack(side="right", padx=10)
         self.value(header, "gateway", "Virtual Gateway: Connected", color=t.SUCCESS, bg=t.BG).pack(side="right", padx=10)
         self.value(header, "mode", "SLEEP", size=15, color=t.MUTED, bold=True, bg=t.BG).pack(side="right")
+
+        connection = tk.Frame(root, bg=t.PANEL, padx=14, pady=7)
+        connection.pack(fill="x", padx=18, pady=(0, 8))
+        self.label(connection, "Device mode", color=t.MUTED).pack(side="left", padx=(0, 6))
+        self.device_mode = tk.StringVar(value="Simulation")
+        self.device_select = ttk.Combobox(connection, textvariable=self.device_mode,
+                                          values=("Simulation", "Hardware"), state="readonly", width=12)
+        self.device_select.pack(side="left", padx=(0, 12))
+        self.label(connection, "Serial port", color=t.MUTED).pack(side="left", padx=(0, 6))
+        self.serial_port = tk.StringVar()
+        self.port_select = ttk.Combobox(connection, textvariable=self.serial_port, state="disabled", width=10)
+        self.port_select.pack(side="left", padx=(0, 5))
+        self.button(connection, "discover", "Refresh ports").pack(side="left", padx=(0, 5))
+        self.button(connection, "connect", "Connect").pack(side="left", padx=(0, 5))
+        self.button(connection, "disconnect", "Disconnect").pack(side="left")
+        self.value(connection, "sync", "", size=10, color=t.MUTED).pack(side="right")
 
         body = tk.Frame(root, bg=t.BG)
         body.pack(fill="both", expand=True, padx=18, pady=(0, 8))
@@ -111,8 +131,12 @@ class EyeControlGUI:
             self.label(card, title, 15, bold=True, bg=t.CARD).pack(anchor="center")
             self.value(card, key, "OFF", size=24, color=t.MUTED,
                        bold=True, bg=t.CARD).pack(expand=True)
-            self.label(card, f"{i+2} intentional blinks", 10, t.MUTED,
-                       bg=t.CARD).pack(anchor="center")
+            self.value(card, key + "_hint", f"{i+2} intentional blinks", size=10,
+                       color=t.MUTED, bg=t.CARD).pack(anchor="center")
+
+        self.sensor_row = tk.Frame(devices, bg=t.PANEL)
+        self.value(self.sensor_row, "ldr", "", color=t.TEXT).pack(anchor="w")
+        self.value(self.sensor_row, "sensor", "", size=10, color=t.MUTED).pack(anchor="w")
 
         commands = self.panel(right, "Command Recognition")
         commands.pack(fill="x")
@@ -135,6 +159,7 @@ class EyeControlGUI:
         self.value(self.details, "inference", "Inference: --", color=t.MUTED).pack(anchor="w")
         self.value(self.details, "presence", "Eye presence: --", color=t.MUTED).pack(anchor="w")
         self.value(self.details, "tracking_reason", "Tracking reason: --", color=t.MUTED).pack(anchor="w")
+        self.value(self.details, "serial_diagnostics", "", color=t.MUTED, size=10).configure(wraplength=800)
         self.activity = tk.Text(self.details, height=4, bg=t.PREVIEW, fg=t.TEXT,
                                 font=("Consolas", 10), relief="flat", state="disabled")
         self.activity.pack(fill="x", pady=5)
@@ -143,8 +168,17 @@ class EyeControlGUI:
             self.activity.tag_configure(tag, foreground=color)
         footer = tk.Frame(root, bg=t.BG, padx=18, pady=4)
         footer.pack(fill="x")
-        self.label(footer, "EyeControl v1.0 | Camera preview", 9, t.MUTED, bg=t.BG).pack(side="left")
-        self.label(footer, "Offline | Virtual Devices", 9, t.MUTED, bg=t.BG).pack(side="right")
+        self.label(footer, "EyeControl v1.0", 9, t.MUTED, bg=t.BG).pack(side="left")
+
+    def select_transport(self, _event):
+        hardware = self.device_mode.get() == "Hardware"
+        if self.worker.request_gateway("mode", "HARDWARE" if hardware else "VIRTUAL") and hardware:
+            self.worker.request_gateway("discover")
+
+    def connect_gateway(self):
+        port = self.serial_port.get()
+        if port and self.worker.request_gateway("connect", port):
+            self.buttons["connect"].configure(state="disabled")
 
     def toggle_sound(self):
         self.muted = not self.muted
@@ -186,10 +220,11 @@ class EyeControlGUI:
         self.closing = True
         self.buttons["start"].configure(state="disabled")
         self.stop_camera()
+        self.worker.close()
         self.root.after(0, self.finish_close)
 
     def finish_close(self):
-        if self.worker.busy:
+        if not self.worker.closed:
             self.root.after(50, self.finish_close)
         elif not self.feedback.close(timeout=0):
             self.root.after(50, self.finish_close)
@@ -242,6 +277,7 @@ class EyeControlGUI:
         state = snapshot.state
         if state is not None:
             self.update_system_status(state)
+            self.update_gateway(state, snapshot.ports)
             self.update_diagnostics(state)
         running = bool(self.worker.busy and state and state.running
                        and str(self.buttons["stop"].cget("state")) != "disabled")
@@ -266,19 +302,66 @@ class EyeControlGUI:
         mode_color = {"SLEEP": t.MUTED, "ACTIVE": t.SUCCESS,
                       "TRACKING_PAUSED": t.WARNING}.get(state.mode, t.WARNING)
         self.values["mode"].configure(text=state.mode.replace("_", " "), fg=mode_color)
+        hardware = state.transport == "HARDWARE"
+        self.values["transport"].configure(text="HARDWARE" if hardware else "SIMULATION")
         for key, value in (("light", state.light), ("fan", state.fan)):
-            label, color = ("UNKNOWN", t.WARNING) if value is None else (
-                ("ON", t.SUCCESS) if value else ("OFF", t.MUTED))
-            self.values[key].configure(text=label, fg=color)
+            if key == "fan" and hardware:
+                label, color = "UNAVAILABLE", t.MUTED
+            elif value is None:
+                label, color = "UNKNOWN", t.WARNING
+            else:
+                label, color = ("ON", t.SUCCESS) if value else ("OFF", t.MUTED)
+            self.values[key].configure(text=label, fg=color, font=(t.FONT, 15 if label == "UNAVAILABLE" else 24, "bold"))
+        self.values["fan_hint"].configure(text="" if hardware else "3 intentional blinks")
         self.values["sequence"].configure(text=f"Sequence count: {state.sequence_count}")
         self.values["command"].configure(text=f"Last command: {state.last_command or '--'}")
         color = {"IDLE": t.MUTED, "WAITING_ACK": t.WARNING,
                  "CONFIRMED": t.SUCCESS}.get(state.execution, t.ERROR)
         self.values["execution"].configure(
             text="Execution: " + state.execution.replace("_", " ").title(), fg=color)
+        name = "Gateway" if hardware else "Virtual Gateway"
+        if state.gateway_port:
+            name += f" ({state.gateway_port})"
         self.values["gateway"].configure(
-            text="Virtual Gateway: " + ("Connected" if state.connected else "Disconnected"),
-            fg=t.SUCCESS if state.connected else t.ERROR)
+            text=f"{name} · {state.gateway_status.title()}",
+            fg=t.SUCCESS if state.connected else t.MUTED)
+
+    def update_gateway(self, state, ports):
+        hardware = state.transport == "HARDWARE"
+        mode = "Hardware" if hardware else "Simulation"
+        if self.device_mode.get() != mode:
+            self.device_mode.set(mode)
+        self.device_select.configure(state="disabled" if state.pending and not hardware else "readonly")
+        idle = state.gateway_status == "DISCONNECTED"
+        available = hardware and idle
+        if tuple(self.port_select.cget("values")) != ports:
+            self.port_select.configure(values=ports)
+            if idle and self.serial_port.get() not in ports:
+                self.serial_port.set("")
+        self.port_select.configure(state="readonly" if available else "disabled")
+        self.buttons["discover"].configure(state="normal" if available else "disabled")
+        selected = self.serial_port.get() in ports
+        self.buttons["connect"].configure(state="normal" if available and selected else "disabled")
+        disconnect = hardware and state.gateway_status in ("CONNECTING", "CONNECTED")
+        self.buttons["disconnect"].configure(state="normal" if disconnect else "disabled")
+
+        sync = state.synchronization
+        self.values["sync"].configure(text=f"Sync · {sync.title()}" if hardware else "",
+                                      fg=t.SUCCESS if sync == "SYNCHRONIZED" else t.MUTED)
+        diagnostics = self.values["serial_diagnostics"]
+        if hardware:
+            self.values["ldr"].configure(text=f"LDR raw ADC · {state.ldr if state.ldr is not None else '—'}")
+            age = f" · last reading {state.sensor_age_ms // 1000}s ago" if state.sensor_age_ms is not None else ""
+            self.values["sensor"].configure(text=f"Sensor · {state.sensor_status.title()}{age}",
+                                            fg=t.SUCCESS if state.sensor_status == "AVAILABLE" else t.MUTED)
+            diagnostics.configure(text=f"Serial 115200 8N1 · Parse errors {state.serial_parse_errors}"
+                                       + (f" · {state.serial_error}" if state.serial_error else ""))
+            if not self.sensor_row.winfo_manager():
+                self.sensor_row.pack(fill="x", pady=(6, 0))
+                diagnostics.pack(anchor="w", before=self.activity)
+        elif self.sensor_row.winfo_manager():
+            self.sensor_row.pack_forget()
+            diagnostics.pack_forget()
 
     def update_diagnostics(self, state):
         def metric(value, digits=2):
