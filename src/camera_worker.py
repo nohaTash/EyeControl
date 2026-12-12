@@ -102,7 +102,7 @@ class CameraWorker:
         with self._lock:
             self._request = None
             self._calibration_message = None
-        self._publish()
+        self._publish(state=self.controller.state())
         self._thread = Thread(target=self._run, args=(mode, index, eye, roi),
                               name="EyeControlCamera", daemon=True)
         self._thread.start()
@@ -151,7 +151,7 @@ class CameraWorker:
                 else:
                     # Publish the new calibration stage on the next fresh frame.
                     with self._lock:
-                        self._latest = WorkerSnapshot(self.controller.sample.frame, state,
+                        self._latest = WorkerSnapshot(self.controller.sample.frame, self.controller.state(),
                             calibration_pending=request[0], calibration_message=self._calibration_message)
         except Exception as exc:
             error = str(exc)
@@ -159,6 +159,8 @@ class CameraWorker:
             try:
                 if self.controller.running or error:
                     self.controller.stop(now_ms(), failed=error is not None)
+                if error:
+                    self.controller._event("CAMERA_ERROR", error)
             finally:
                 try:
                     if camera is not None:
