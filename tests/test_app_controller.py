@@ -94,6 +94,66 @@ class AppControllerTests(unittest.TestCase):
         self.assertIsNone(s.pending)
         self.assertIn(("CONFIRMED", "LIGHT_ON"), self.app.drain_events())
 
+    def issue_light(self, fault=None):
+        c = self.app.virtual
+        if fault:
+            c.actuators.inject_fault(fault)
+        outcome = c.commands.request(CommandKind.LIGHT_TOGGLE, SystemMode.ACTIVE, 10)
+        self.assertTrue(c.actuators.send(outcome.command, 10))
+        self.app._outcomes((outcome,))
+
+    def test_execution_initial(self):
+        s = self.app.state()
+        self.assertIsNone(s.last_command)
+        self.assertEqual(s.execution, "IDLE")
+        self.assertTrue(s.connected)
+
+    def test_execution_waits_for_ack(self):
+        self.issue_light()
+        s = self.app.state()
+        self.assertEqual(s.last_command, "LIGHT_ON")
+        self.assertEqual(s.execution, "WAITING_ACK")
+        self.assertFalse(s.light)
+        self.assertFalse(self.app.tick(50).light)
+        s = self.app.tick(110)
+        self.assertTrue(s.light)
+        self.assertEqual(s.execution, "CONFIRMED")
+        self.assertEqual(s.last_command, "LIGHT_ON")
+        self.assertFalse(s.fan)
+
+    def test_execution_failure(self):
+        self.issue_light("FAIL")
+        s = self.app.tick(110)
+        self.assertIsNone(s.light)
+        self.assertEqual(s.execution, "EXECUTION_UNCONFIRMED")
+
+    def test_execution_timeout(self):
+        self.issue_light("DROP_ACK")
+        self.app.tick(110)
+        s = self.app.tick(2010)
+        self.assertIsNone(s.light)
+        self.assertEqual(s.execution, "ACK_TIMEOUT")
+
+    def test_execution_survives_calibration_events(self):
+        self.issue_light()
+        self.app.tick(110)
+        self.app.start(self.pipeline, 120)
+        self.app.recalibrate(130)
+        s = self.app.state()
+        self.assertEqual(s.last_command, "LIGHT_ON")
+        self.assertEqual(s.execution, "CONFIRMED")
+        self.assertTrue(s.light)
+        self.assertEqual(s.mode, "SLEEP")
+
+    def test_disconnection_state(self):
+        self.issue_light()
+        self.app.virtual.disconnect()
+        s = self.app.state()
+        self.assertFalse(s.connected)
+        self.assertIsNone(s.light)
+        self.assertIsNone(s.fan)
+        self.assertEqual(s.execution, "EXECUTION_UNCONFIRMED")
+
     def test_monotonic(self):
         self.start()
         self.app.stop(40)
