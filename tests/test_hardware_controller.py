@@ -168,6 +168,16 @@ class HardwareTests(unittest.TestCase):
         self.assertIsNone(self.gateway.commands.state(Device.LIGHT))
         self.assertIn(("STATE_TIMEOUT", None), self.gateway.drain_notices())
 
+    def test_ldr_loss_does_not_block_light(self):
+        self.synchronize()
+        self.message("SENSOR", ldr=0)
+        self.gateway.poll(2)
+        self.assertEqual(self.gateway.sensor.snapshot(2).ldr, 0)
+        self.message("SENSOR_STATUS", sensor="LDR", available=False)
+        self.gateway.poll(3)
+        self.assertIsNone(self.gateway.sensor.snapshot(3).ldr)
+        self.assertEqual(self.light(4).reason, "READY")
+
     def test_heartbeat_reply_updates_light_without_confirming_command(self):
         self.synchronize()
         self.gateway.poll(2001)

@@ -96,6 +96,16 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertEqual(self.worker.latest().state.mode, "SLEEP")
         self.assertIn("read failed", self.worker.latest().error)
 
+    def test_release_failure_preserves_locator_and_status_cleanup(self):
+        self.camera.release.side_effect = OSError("Cannot release camera")
+        self.worker.start()
+        self.assertTrue(self.worker.join(3))
+        self.locator.close.assert_called_once()
+        snapshot = self.worker.latest()
+        self.assertFalse(snapshot.state.running)
+        self.assertTrue(any(code == "CAMERA_CLEANUP_ERROR" and "Cannot release camera" in detail
+                            for _, code, detail in snapshot.state.activity_log))
+
     def test_glasses_no_locator(self):
         factory = Mock(side_effect=AssertionError("Unexpected locator"))
         self.worker.locator_factory = factory

@@ -152,8 +152,9 @@ class FakeSerialIntegrationTests(unittest.TestCase):
         camera = Mock()
         camera.open.return_value = True
         camera.read.side_effect = read
+        locator = Mock()
         worker = CameraWorker(self.app, capture_factory=lambda: camera,
-                              classifier_factory=Mock, locator_factory=Mock)
+                              classifier_factory=Mock, locator_factory=lambda eye: locator)
 
         def cleanup():
             worker.close()
@@ -175,6 +176,7 @@ class FakeSerialIntegrationTests(unittest.TestCase):
         release_camera.set()
         self.wait_for(lambda: worker.closed)
         camera.release.assert_called_once()
+        locator.close.assert_called_once()
         self.assertFalse(self.transport.running)
 
 

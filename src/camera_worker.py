@@ -254,12 +254,22 @@ class CameraWorker:
                     if error:
                         self.controller._event("CAMERA_ERROR", error)
             finally:
-                try:
-                    if camera is not None:
+                cleanup_errors = []
+                if camera is not None:
+                    try:
                         camera.release()
-                finally:
-                    if locator is not None:
+                    except Exception as exc:
+                        cleanup_errors.append(f"Camera release: {exc}")
+                if locator is not None:
+                    try:
                         locator.close()
+                    except Exception as exc:
+                        cleanup_errors.append(f"Locator close: {exc}")
+                if cleanup_errors:
+                    error = error or cleanup_errors[0]
+                    with self._controller_lock:
+                        for detail in cleanup_errors:
+                            self.controller._event("CAMERA_CLEANUP_ERROR", detail)
             # Finish an already-issued virtual command without new eye input.
             deadline = now_ms() + 2100
             while now_ms() < deadline:

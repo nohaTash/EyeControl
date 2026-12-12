@@ -176,3 +176,46 @@ $work = 'E:/EyeControl/.tmp/hardware-mvp'
 
 See [the physical bench checklist](physical_hardware_checklist.md) for the
 MAC and payload checks, upload prerequisites, tests and expected results.
+
+## Phase G · Final software validation
+
+Phase F commit: `b1f4de7`.
+
+- A repeated integration run exposed that the camera cleanup test double
+  did not provide a locator close method. Corrected the fixture and
+  asserted that both resources close. The camera worker now records a
+  cleanup failure and still publishes its final snapshot. A regression test
+  covers failure of camera release and successful cleanup of the locator.
+- An additional controller test checks that LDR loss leaves LED commands
+  available. Existing regression coverage includes Simulation Light and
+  Fan, tracking, calibration, AI and blink recognition.
+- Fake Serial checks include frame splitting, receive overflow, stale
+  command disposal, connection lifecycle, ACK matching, duplicate and
+  late ACKs, timeouts, GPIO state responses, restart and stop cleanup.
+  The Tk tests use mocked workers and exercise actual widgets.
+
+| Final validation | Laptop `.venv-step5` | Glasses `.venv` |
+| --- | ---: | ---: |
+| Full unittest discovery | 255 passed, 0 failed, 0 skipped | 255 passed, 0 failed, 0 skipped |
+| Fake Serial integration repeated five times | 20 passed, 0 failed | 20 passed, 0 failed |
+| pip check | No broken requirements | No broken requirements |
+
+Final commands, from `E:\EyeControl` with access to the installed Tcl files:
+
+```powershell
+$env:TEMP = 'E:/EyeControl/.tmp/hardware-mvp/temp'
+$env:TMP = $env:TEMP
+& .\.venv-step5\Scripts\python.exe -B -m pip check
+& .\.venv\Scripts\python.exe -B -m pip check
+& .\.venv-step5\Scripts\python.exe -B -m unittest discover -s tests -v
+& .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
+1..5 | ForEach-Object { & .\.venv-step5\Scripts\python.exe -B -m unittest discover -s tests -p test_hardware_integration.py -v }
+1..5 | ForEach-Object { & .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_hardware_integration.py -v }
+```
+
+To review the local milestone commits, run
+`git log --oneline ad9453b..feature/esp32-communication`.
+Software validation is complete. Physical acceptance, sensor identity
+and payload verification, the authorized firmware upload, and physical
+camera-to-LED and ESP-NOW tests remain pending. See the separate
+[physical bench checklist](physical_hardware_checklist.md).
