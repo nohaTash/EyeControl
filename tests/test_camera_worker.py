@@ -48,6 +48,31 @@ class CameraWorkerTests(unittest.TestCase):
         self.assertEqual(second[:len(first)], first)
         self.assertGreater(len(second), len(first))
 
+    def test_feedback_dispatch_once(self):
+        self.worker.feedback = Mock()
+        self.worker.controller._event("ACTIVATED")
+        self.worker.controller._event("CONFIRMED", "LIGHT_ON")
+        self.worker._dispatch_feedback()
+        self.worker._dispatch_feedback()
+        self.assertEqual(self.worker.feedback.submit.call_count, 2)
+        self.worker.feedback.submit.assert_any_call("ACTIVATED", None)
+        self.worker.feedback.submit.assert_any_call("CONFIRMED", "LIGHT_ON")
+        self.assertEqual(len(self.worker.controller.log), 2)
+
+    def test_feedback_camera_failure(self):
+        self.worker.feedback = Mock()
+        self.camera.open.return_value = False
+        self.worker.start()
+        self.assertTrue(self.worker.join(3))
+        self.worker.feedback.submit.assert_any_call("CAMERA_DISCONNECTED", None)
+
+    def test_feedback_failure_isolated(self):
+        self.worker.feedback = Mock()
+        self.worker.feedback.submit.side_effect = RuntimeError("audio failure")
+        self.worker.controller._event("ACTIVATED")
+        self.worker._dispatch_feedback()
+        self.assertEqual(self.worker.controller.log[-1][1], "AUDIO_ERROR")
+
     def test_invalid_mode(self):
         with self.assertRaises(ValueError):
             self.worker.start("invalid")
