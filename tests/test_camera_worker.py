@@ -1,8 +1,9 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 from threading import Event
 import numpy as np
-from src.camera_worker import CameraWorker
+from src.camera_worker import CameraWorker, WorkerSnapshot
 
 
 class CameraWorkerTests(unittest.TestCase):
@@ -79,6 +80,61 @@ class CameraWorkerTests(unittest.TestCase):
         self.camera.release.assert_called_once()
         self.assertIsNone(self.worker.latest().frame)
         self.assertIsNone(self.worker.latest().error)
+
+    def prepare_calibration(self, stage="CAPTURE OPEN"):
+        self.worker._thread = Mock()
+        self.addCleanup(setattr, self.worker, "_thread", None)
+        self.worker._thread.is_alive.return_value = True
+        self.worker._thread.join.side_effect = lambda timeout: setattr(self.worker, "_thread", None)
+        self.worker._latest = WorkerSnapshot(state=SimpleNamespace(
+            running=True, calibration=stage))
+        self.worker.controller = Mock()
+        self.worker.controller.capture.return_value = True
+
+    def test_calibration_requires_running(self):
+        self.assertFalse(self.worker.request_calibration("open"))
+
+    def test_capture_order_and_duplicate(self):
+        self.prepare_calibration()
+        self.assertFalse(self.worker.request_calibration("closed"))
+        self.assertTrue(self.worker.request_calibration("open"))
+        self.assertFalse(self.worker.request_calibration("open"))
+
+    def test_countdown_and_capture(self):
+        self.prepare_calibration()
+        with patch("src.camera_worker.now_ms", return_value=100):
+            self.assertTrue(self.worker.request_calibration("open"))
+        self.assertIsNone(self.worker._apply_calibration(None, 3099))
+        self.worker.controller.capture.assert_not_called()
+        request = self.worker._apply_calibration(None, 3100)
+        self.worker._complete_capture(request, self.worker.latest().state)
+        self.worker.controller.capture.assert_called_once()
+        self.assertEqual(self.worker._calibration_message, "Capture accepted")
+
+    def test_rejected_capture_can_retry(self):
+        self.prepare_calibration("CAPTURE CLOSED")
+        self.worker.controller.capture.return_value = False
+        with patch("src.camera_worker.now_ms", return_value=100):
+            self.assertTrue(self.worker.request_calibration("closed"))
+        request = self.worker._apply_calibration(None, 3100)
+        self.worker._complete_capture(request, self.worker.latest().state)
+        self.assertIn("rejected", self.worker._calibration_message)
+        self.assertTrue(self.worker.request_calibration("closed"))
+
+    def test_stop_cancels_capture(self):
+        self.prepare_calibration()
+        self.assertTrue(self.worker.request_calibration("open"))
+        self.worker.stop()
+        self.assertIsNone(self.worker._apply_calibration(None, 999999999999))
+        self.worker.controller.capture.assert_not_called()
+
+    def test_reset_calls_controller(self):
+        self.prepare_calibration("READY")
+        with patch("src.camera_worker.now_ms", return_value=100):
+            self.assertTrue(self.worker.request_calibration("reset"))
+        self.assertIsNone(self.worker._apply_calibration(None, 100))
+        self.worker.controller.recalibrate.assert_called_once_with(100)
+        self.worker.controller.capture.assert_not_called()
 
 
 if __name__ == "__main__":
