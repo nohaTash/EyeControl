@@ -1,6 +1,7 @@
 """Application orchestration without GUI or audio dependencies."""
 from dataclasses import dataclass
 from collections import deque
+from datetime import datetime
 from .virtual_actuators import VirtualController
 from .command_manager import Device
 from .eye_roi import EyeStatus
@@ -23,6 +24,11 @@ class AppState:
     transport: str = "VIRTUAL"
     last_command: str | None = None
     execution: str = "IDLE"
+    activity_log: tuple = ()
+    open_score: float | None = None
+    closed_score: float | None = None
+    matching_ms: float | None = None
+    tracking_reason: str | None = None
 
 
 class AppController:
@@ -38,6 +44,7 @@ class AppController:
         self.last_command = None
         self.execution = "IDLE"
         self.previous_ms = None
+        self._tracking_valid = None
 
     def _time(self, now):
         if self.previous_ms is not None and now < self.previous_ms:
@@ -46,7 +53,7 @@ class AppController:
 
     def _event(self, code, action=None):
         self.last_event = code if action is None else f"{code}: {action}"
-        self.log.append(self.last_event)
+        self.log.append((datetime.now().strftime("%H:%M:%S.%f")[:-3], code, action))
         self.events.append((code, action))
 
     def drain_events(self):
@@ -77,6 +84,7 @@ class AppController:
         pipeline.reset()
         self.pipeline = pipeline
         self.sample = None
+        self._tracking_valid = None
         self._sleep(now)
         self.running = True
         self._event("CAMERA_STARTED")
@@ -87,6 +95,7 @@ class AppController:
             self.pipeline.reset()
         self.pipeline = None
         self.sample = None
+        self._tracking_valid = None
         self.running = False
         self._sleep(now)
         self._event("CAMERA_DISCONNECTED" if failed else "CAMERA_STOPPED")
@@ -120,6 +129,13 @@ class AppController:
         if self.sample.frame is None:
             self.stop(now, failed=True)
             return self.state()
+        if self.sample.calibration == "READY":
+            valid = self.sample.status != EyeStatus.UNKNOWN
+            if self._tracking_valid is not None and valid != self._tracking_valid:
+                self._event("EYE_TRACKING_RECOVERED" if valid else "EYE_TRACKING_LOST")
+            self._tracking_valid = valid
+        else:
+            self._tracking_valid = None
         mode = self.virtual.mode_manager.mode
         result, outcomes = self.virtual.update(self.sample.status.value, now)
         if self.virtual.mode_manager.mode != mode:
@@ -143,6 +159,7 @@ class AppController:
     def state(self):
         c = self.virtual
         s = self.sample
+        presence = s.presence if s else None
         pending = c.commands.pending
         execution = self.execution
         if pending is not None:
@@ -159,4 +176,8 @@ class AppController:
                         s.prediction.inference_ms if s and s.prediction else None,
                         self.last_event, c.actuators.connected,
                         last_command=pending.action if pending else self.last_command,
-                        execution=execution)
+                        execution=execution, activity_log=tuple(self.log),
+                        open_score=getattr(presence, "open_score", None),
+                        closed_score=getattr(presence, "closed_score", None),
+                        matching_ms=getattr(presence, "matching_ms", None),
+                        tracking_reason=getattr(presence, "reason", None))
