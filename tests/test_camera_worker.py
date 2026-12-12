@@ -21,6 +21,33 @@ class CameraWorkerTests(unittest.TestCase):
         self.worker.stop()
         self.worker.join(3)
 
+    def test_activity_snapshot_is_immutable(self):
+        self.worker.controller._event("FIRST")
+        self.worker._publish(state=self.worker.controller.state())
+        old = self.worker.latest()
+        self.worker.controller._event("SECOND")
+        self.worker._publish(state=self.worker.controller.state())
+        self.assertEqual(len(old.state.activity_log), 1)
+        self.assertEqual(len(self.worker.latest().state.activity_log), 2)
+
+    def test_camera_error_logged(self):
+        self.camera.open.return_value = False
+        self.worker.start()
+        self.assertTrue(self.worker.join(3))
+        entries = self.worker.latest().state.activity_log
+        self.assertTrue(any(e[1] == "CAMERA_ERROR" and "Cannot open" in e[2]
+                            for e in entries))
+
+    def test_activity_survives_restart(self):
+        self.worker.start()
+        self.assertTrue(self.worker.join(3))
+        first = self.worker.latest().state.activity_log
+        self.worker.start()
+        self.assertTrue(self.worker.join(3))
+        second = self.worker.latest().state.activity_log
+        self.assertEqual(second[:len(first)], first)
+        self.assertGreater(len(second), len(first))
+
     def test_invalid_mode(self):
         with self.assertRaises(ValueError):
             self.worker.start("invalid")
