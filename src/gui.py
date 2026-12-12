@@ -21,6 +21,7 @@ class EyeControlGUI:
         self.closing = False
         self.photo = None
         self.preview_error = None
+        self.displayed_log = ()
         self.buttons["start"].configure(state="normal", command=self.start_camera)
         self.buttons["stop"].configure(command=self.stop_camera)
         for action in ("open", "closed", "reset"):
@@ -128,9 +129,14 @@ class EyeControlGUI:
         self.details_button.pack(anchor="w")
         self.details = tk.Frame(diagnostics, bg=t.PANEL)
         self.value(self.details, "inference", "Inference: --", color=t.MUTED).pack(anchor="w")
+        self.value(self.details, "presence", "Eye presence: --", color=t.MUTED).pack(anchor="w")
+        self.value(self.details, "tracking_reason", "Tracking reason: --", color=t.MUTED).pack(anchor="w")
         self.activity = tk.Text(self.details, height=4, bg=t.PREVIEW, fg=t.TEXT,
                                 font=("Consolas", 10), relief="flat", state="disabled")
         self.activity.pack(fill="x", pady=5)
+        for tag, color in (("success", t.SUCCESS), ("warning", t.WARNING),
+                           ("error", t.ERROR), ("normal", t.MUTED)):
+            self.activity.tag_configure(tag, foreground=color)
         footer = tk.Frame(root, bg=t.BG, padx=18, pady=4)
         footer.pack(fill="x")
         self.label(footer, "EyeControl v1.0 | Camera preview", 9, t.MUTED, bg=t.BG).pack(side="left")
@@ -217,6 +223,7 @@ class EyeControlGUI:
         state = snapshot.state
         if state is not None:
             self.update_system_status(state)
+            self.update_diagnostics(state)
         running = bool(self.worker.busy and state and state.running
                        and str(self.buttons["stop"].cget("state")) != "disabled")
         available = running and snapshot.calibration_pending is None
@@ -253,6 +260,36 @@ class EyeControlGUI:
         self.values["gateway"].configure(
             text="Virtual Gateway: " + ("Connected" if state.connected else "Disconnected"),
             fg=t.SUCCESS if state.connected else t.ERROR)
+
+    def update_diagnostics(self, state):
+        def metric(value, digits=2):
+            return "--" if value is None else f"{value:.{digits}f}"
+        self.values["inference"].configure(
+            text=f"Inference: {metric(state.inference_ms)} ms")
+        self.values["presence"].configure(
+            text=f"Open score: {metric(state.open_score, 3)} | "
+                 f"Closed score: {metric(state.closed_score, 3)} | "
+                 f"Matching: {metric(state.matching_ms)} ms")
+        self.values["tracking_reason"].configure(
+            text="Tracking reason: " + (state.tracking_reason or "--"))
+        if state.activity_log == self.displayed_log:
+            return
+        self.displayed_log = state.activity_log
+        self.activity.configure(state="normal")
+        self.activity.delete("1.0", "end")
+        for timestamp, code, action in state.activity_log:
+            if any(word in code for word in ("ERROR", "TIMEOUT", "UNCONFIRMED", "DISCONNECTED")):
+                tag = "error"
+            elif any(word in code for word in ("LOST", "REJECT", "CANCEL", "INVALID", "READY", "UNKNOWN", "BUSY")):
+                tag = "warning"
+            elif any(word in code for word in ("CONFIRMED", "CAPTURED", "RECOVERED", "ACTIVATED")):
+                tag = "success"
+            else:
+                tag = "normal"
+            message = code if action is None else f"{code}: {action}"
+            self.activity.insert("end", f"[{timestamp}] {message}\n", tag)
+        self.activity.configure(state="disabled")
+        self.activity.see("end")
 
     def toggle_details(self):
         if self.details.winfo_manager():
