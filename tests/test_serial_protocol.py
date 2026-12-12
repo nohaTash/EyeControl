@@ -64,6 +64,26 @@ class ProtocolTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(ProtocolError):
                 decode_message(payload)
 
+    def test_firmware_diagnostics_are_outside_protocol_v1(self):
+        diagnostics = (
+            "GATEWAY_NOT_READY",
+            "SENSOR_QUEUE_INIT_FAILED",
+            "WIFI_INIT_FAILED",
+            "ESP_NOW_INIT_FAILED",
+            "ESP_NOW_CALLBACK_FAILED",
+        )
+        for code in diagnostics:
+            with self.subTest(code=code):
+                for command_id in (None, CID):
+                    payload = json.dumps({
+                        "type": "ERROR", "command_id": command_id, "code": code,
+                    }).encode()
+                    with self.assertRaisesRegex(ProtocolError, "^INVALID_FIELD_TYPE$"):
+                        decode_message(payload)
+                payload = json.dumps({"type": code}).encode()
+                with self.assertRaisesRegex(ProtocolError, "^UNSUPPORTED_TYPE$"):
+                    decode_message(payload)
+
     def test_sensor_invalid(self):
         for value in (-1, 4096, True, 1.0, "1000", None):
             with self.subTest(value=value), self.assertRaises(ProtocolError):

@@ -1,45 +1,25 @@
 # EyeControl physical bench checklist
 
-The software suite uses Fake Serial for device traffic. The compiled gateway
-image requires bench verification before hardware acceptance. Perform board
-operations and uploads only with explicit authorization. Record the test date,
-Git commit, board identities, COM port, installed firmware, actual observations,
-and a pass or fail for each item.
+The hardware team reported that the foundational Phase 07 checks passed
+for ESP-NOW, LDR transmission, connection recovery, bidirectional USB
+Serial PING/PONG, and concurrent Serial/ESP-NOW operation.
 
-## 1. Verify boards and ESP-NOW source
+Run the checks below once both tracks are ready and the hardware team has
+provided its Phase 08 Gateway firmware. The hardware team owns firmware
+implementation and deployment. The software suite exercises device
+traffic through Fake Serial. Record the test date, software commit,
+hardware firmware revision, board identities, COM port, observations, and
+pass or fail for each check.
 
-- Identify the ESP32 DevKit V1 Gateway by station MAC
-  `B0:CB:D8:D0:B7:38` and verify the approved GPIO26 LED wiring with the
-  750 ohm resistor. Verify the Sensor Node wiring on GPIO34 with the
-  approved 20k ohm divider. Keep the existing Node firmware.
-- With the Sensor Node active, identify its station source MAC and actual payload
-  bytes using existing capture records. If records are unavailable, use a copy of
-  the ESP-NOW Gateway backup sketch. On that diagnostic copy, augment the
-  existing receive callback to print the source, length, and payload bytes:
+## 1. Confirm the Phase 08 bench setup
 
-~~~cpp
-for (int i = 0; i < 6; ++i) {
-  Serial.printf("%02X%s", info->src_addr[i], i == 5 ? " " : ":");
-}
-Serial.printf("len=%d data=", len);
-for (int i = 0; i < len; ++i) {
-  Serial.printf("%02X ", data[i]);
-}
-Serial.println();
-~~~
-
-- Power only the intended Node while identifying its sender and correlate
-  captured values with a light change. Confirm transmissions near 1000 ms.
-  Record whether the Node sends ASCII `Light Value: ` followed by one to four
-  decimal digits with an optional single terminal NUL. If capture differs, review
-  the actual wire format before enabling the production sensor decoder.
-- Set the six verified source bytes and set `kSensorNodeMacVerified` to `true`
-  in `firmware/EyeControlGateway/sensor_config.h`. The checked-in
-  configuration leaves reception disabled pending this verification.
-- Compile the verified sketch for DOIT ESP32 DEVKIT V1 using the existing
-  ESP32 Arduino core. With authorized upload to the verified Gateway COM
-  port, monitor startup at 115200, 8N1. Record what happens on opening the
-  port, DTR/RTS behavior, READY version 1, and physical LED OFF on boot.
+- Confirm the ESP32 DevKit V1 Gateway, the approved GPIO26 LED setup, and
+  the Sensor Node on GPIO34. Record the Gateway and Node identities and
+  COM port supplied by the hardware team.
+- Confirm the hardware team's deployment and that the Gateway is ready
+  for Protocol V1. Open at 115200, 8N1, and observe opening and restart
+  behavior. Record READY version 1 where observed, initial STATE, and
+  whether DTR/RTS resets the board.
 
 ## 2. Verify the gateway protocol on the bench
 

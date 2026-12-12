@@ -136,46 +136,18 @@ Tcl. Running the same unittest command with access to the installed Tcl
 runtime exercised all four Tk tests. Full results were
 `253 passed, 0 failed, 0 skipped` in each environment.
 
-## Phase F · Gateway firmware
+## Phase F · Gateway firmware history
 
-Phase E commit: `67b16a4`.
+Phase E commit: `67b16a4`. The software track built a local proof of
+concept at `b1f4de7` using Arduino CLI `1.4.1` and ESP32 Arduino core
+`3.3.8` for `esp32:esp32:esp32doit-devkit-v1`. The build reported
+901,048 bytes of program storage (68%) and 48,008 bytes of global
+dynamic memory (14%).
 
-- Reviewed the available `Gateway_ESPNOW_Backup.ino`. The new
-  `firmware/EyeControlGateway/` sketch retains station-mode ESP-NOW
-  reception. The backup and the existing Sensor Node firmware remain
-  separate from the new Gateway sketch.
-- `gateway.cpp` initializes GPIO26 low. It validates UTF-8 and bounded
-  JSON Lines, handles CMD and GET_STATE, applies GPIO before a successful
-  ACK, and keeps a 64-entry RAM result cache. Duplicate commands return
-  their original result and conflicting IDs are rejected.
-- The sensor callback validates the configured source MAC and documented
-  decimal payload, then publishes to a one-entry FreeRTOS queue. The
-  main loop sends SENSOR and SENSOR_STATUS. LED control can run if
-  ESP-NOW initialization fails or the Node is unavailable.
-- The Gateway accepts the exact CMD and GET_STATE fields. Extra fields
-  yield INVALID_FIELD_TYPE and duplicate keys yield INVALID_JSON.
-  READY reports that the Gateway can serve LED requests. Availability
-  of the independently initialized sensor is reported by SENSOR_STATUS.
-- `sensor_config.h` defaults to disabled reception because the real
-  Node station MAC is unavailable in the source or backup. Bench work
-  must confirm that address and whether the documented
-  `Light Value: N` payload has a terminal NUL.
-
-Arduino CLI `1.4.1` and the installed Arduino ESP32 core `3.3.8` compiled
-the firmware for `esp32:esp32:esp32doit-devkit-v1`. The CLI reported
-901,048 bytes of program storage (68%) and 48,008 bytes of global dynamic
-memory (14%). Binary artifacts are in `.tmp/hardware-mvp/artifacts`.
-The locally generated configuration uses the installed packages and puts
-build, cache and other generated files under `E:\EyeControl\.tmp\hardware-mvp`.
-
-```powershell
-$cli = 'C:/Users/PC/AppData/Local/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe'
-$work = 'E:/EyeControl/.tmp/hardware-mvp'
-& $cli --config-file "$work/arduino-cli.yaml" compile --fqbn esp32:esp32:esp32doit-devkit-v1 --build-path "$work/build" --output-dir "$work/artifacts" --jobs 4 'E:/EyeControl/firmware/EyeControlGateway'
-```
-
-See [the physical bench checklist](physical_hardware_checklist.md) for the
-MAC and payload checks, upload prerequisites, tests and expected results.
+The hardware team now owns the Phase 08 Gateway implementation and
+deployment. The historical sketch is preserved in Git and in the local
+ignored archive `.tmp/hardware-mvp/software-track-firmware-archive`.
+Use the hardware team's Gateway build for joint physical validation.
 
 ## Phase G · Final software validation
 
@@ -215,7 +187,44 @@ $env:TMP = $env:TEMP
 
 To review the local milestone commits, run
 `git log --oneline ad9453b..feature/esp32-communication`.
-Software validation is complete. Physical acceptance, sensor identity
-and payload verification, the authorized firmware upload, and physical
-camera-to-LED and ESP-NOW tests remain pending. See the separate
-[physical bench checklist](physical_hardware_checklist.md).
+This milestone established software readiness for the physical bench.
+The synchronization update below records the latest division of work.
+
+## 2026-12-13 · Phase 07 hardware synchronization
+
+The hardware team reported passing the foundational Phase 07 checks for
+ESP-NOW, LDR transmission, connection recovery, bidirectional USB Serial
+PING/PONG, and concurrent Serial/ESP-NOW operation. These are hardware-team
+results. The software track's serial validation used Fake Serial.
+PING/PONG belongs to the foundational bench checks. The approved Serial
+Protocol V1 application interface remains the contract for Phase 08.
+
+The parser continues to accept the existing V1 message types and error codes.
+`GATEWAY_NOT_READY`, `SENSOR_QUEUE_INIT_FAILED`, `WIFI_INIT_FAILED`,
+`ESP_NOW_INIT_FAILED`, and `ESP_NOW_CALLBACK_FAILED` are firmware-internal
+diagnostics. The protocol tests verify that they are rejected as message
+types and as ERROR codes. A Fake Serial integration test verifies that a
+matching command ID inside a rejected diagnostic cannot finish a pending
+command and that the subsequent valid ACK confirms it.
+
+| Revalidation | Laptop `.venv-step5` | Glasses `.venv` |
+| --- | ---: | ---: |
+| Full unittest discovery, including Tkinter | 257 passed, 0 failed, 0 skipped | 257 passed, 0 failed, 0 skipped |
+| Targeted protocol tests | 17 passed | 17 passed |
+| Targeted Fake Serial integration tests | 5 passed | 5 passed |
+| pip check | No broken requirements | No broken requirements |
+
+The full regression and dependency checks used the same commands as Phase G.
+The focused commands ran from `E:\EyeControl`.
+
+```powershell
+& .\.venv-step5\Scripts\python.exe -B -m unittest discover -s tests -p test_serial_protocol.py -v
+& .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_serial_protocol.py -v
+& .\.venv-step5\Scripts\python.exe -B -m unittest discover -s tests -p test_hardware_integration.py -v
+& .\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_hardware_integration.py -v
+```
+
+The software track is ready for joint validation once the hardware team
+provides its Phase 08 build and both tracks are ready. Use the separate
+[physical bench checklist](physical_hardware_checklist.md) for the remaining
+Protocol V1 and end-to-end application tests.

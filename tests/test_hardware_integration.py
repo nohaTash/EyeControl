@@ -107,6 +107,28 @@ class FakeSerialIntegrationTests(unittest.TestCase):
         self.assertEqual(self.app.state().mode, "SLEEP")
         self.assertIn(("CONFIRMED", "LIGHT_ON"), self.app.drain_events())
 
+    def test_firmware_diagnostic_cannot_finish_a_pending_command(self):
+        gateway = self.connect()
+        self.app.start(Mock(), self.now)
+        self.activate()
+        self.issue_light()
+        self.wait_for(gateway.command)
+        command = gateway.command()
+
+        gateway.send_message("ERROR", command_id=command["command_id"], code="GATEWAY_NOT_READY")
+        self.step(lambda: self.app.state().serial_parse_errors == 1)
+        self.assertEqual(self.app.state().pending, "LIGHT_ON")
+        self.assertEqual(self.app.state().execution, "WAITING_ACK")
+        self.assertIs(self.app.state().light, False)
+        self.assertTrue(self.app.state().connected)
+        self.assertNotIn(("GATEWAY_ERROR", "GATEWAY_NOT_READY"), self.app.drain_events())
+
+        gateway.send_message("ACK", command_id=command["command_id"], device="LIGHT",
+                             on=True, success=True)
+        self.step(lambda: self.app.state().execution == "CONFIRMED")
+        self.assertIs(self.app.state().light, True)
+        self.assertIn(("CONFIRMED", "LIGHT_ON"), self.app.drain_events())
+
     def test_restart_resets_activation_and_sensor_without_replay(self):
         gateway = self.connect()
         self.app.start(Mock(), self.now)
