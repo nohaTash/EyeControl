@@ -93,3 +93,27 @@ Phase B commit: `cb7f17d`.
   invalid input, status transitions, reset and recovery.
 
 Full regression from both environments: `245 passed, 0 failed` each.
+
+## Phase D · Application integration
+
+Phase C commit: `dcec419`.
+
+- `src/app_controller.py` selects physical or simulated control while
+  reusing the same mode manager and blink recognizer. Recovery resets
+  activation and discards eye input captured before that reset. The
+  simulation retains its own Light and Fan states.
+- `src/camera_worker.py` services gateway actions and serial feedback on a
+  separate worker while serial I/O stays on the transport worker. A single
+  controller lock serializes state updates. Camera capture and inference
+  occur outside that lock, so stalled camera input cannot stall serial
+  handling. Shutdown stops capture and closes the serial worker.
+- `src/feedback_manager.py` reuses the existing Arabic restart, disconnect
+  and command failure recordings. Light success still depends on CONFIRMED.
+- `tests/test_hardware_integration.py` exercises real blink recognition
+  code with synthetic samples and Fake Serial, including confirmation after
+  camera stop, restart with pending work, reconnect, and shutdown while a
+  fake camera is blocked. An open gateway session retains its observed
+  boot status even during resynchronization so a later READY resets
+  activation.
+
+Full regression from both environments: `249 passed, 0 failed` each.

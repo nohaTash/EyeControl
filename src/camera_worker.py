@@ -1,11 +1,13 @@
-"""Camera and controller ownership outside the Tk event loop."""
-from dataclasses import dataclass
+"""Camera capture and serialized application updates outside the Tk event loop."""
+from dataclasses import dataclass, replace
+from queue import Empty, Full, Queue
 from threading import Thread, Event, Lock
-from time import monotonic_ns
+from time import monotonic_ns, sleep
 import cv2
 from .app_controller import AppController
 from .camera_pipeline import CameraPipeline
 from .eye_classifier import EyeClassifier
+from .serial_transport import discover_ports
 
 
 def now_ms():
@@ -20,6 +22,7 @@ class WorkerSnapshot:
     calibration_pending: str | None = None
     calibration_remaining_ms: int = 0
     calibration_message: str | None = None
+    ports: tuple[str, ...] = ()
 
 
 class CameraWorker:
@@ -32,6 +35,10 @@ class CameraWorker:
         self.locator_factory = locator_factory
         self._stop = Event()
         self._lock = Lock()
+        self._controller_lock = Lock()
+        self._service_stop = Event()
+        self._gateway_requests = Queue(maxsize=8)
+        self._gateway_thread = None
         self._latest = WorkerSnapshot()
         self._thread = None
         self._request = None
@@ -51,7 +58,71 @@ class CameraWorker:
             self._latest = WorkerSnapshot(frame, state, error,
                 request[0] if request else None,
                 max(0, request[1] - now_ms()) if request else 0,
-                self._calibration_message)
+                self._calibration_message, self._latest.ports)
+
+    def request_gateway(self, action, value=None):
+        """Queue work from Tk without waiting for Windows or a serial device."""
+        if action not in ("mode", "connect", "disconnect", "discover"):
+            raise ValueError("Invalid gateway action")
+        with self._lock:
+            if self._service_stop.is_set():
+                return False
+            try:
+                self._gateway_requests.put_nowait((action, value))
+            except Full:
+                return False
+            if self._gateway_thread is None:
+                self._gateway_thread = Thread(target=self._service_gateway,
+                                              name="EyeControlGateway", daemon=True)
+                self._gateway_thread.start()
+        return True
+
+    def close(self):
+        self._service_stop.set()
+        self.stop()
+
+    @property
+    def closed(self):
+        gateway = self._gateway_thread
+        return not self.busy and (gateway is None or not gateway.is_alive())
+
+    def _apply_gateway_request(self, now):
+        try:
+            action, value = self._gateway_requests.get_nowait()
+        except Empty:
+            return
+        try:
+            if action == "mode":
+                self.controller.set_transport(value, now)
+            elif action == "connect":
+                self.controller.connect_gateway(value)
+            elif action == "disconnect":
+                self.controller.disconnect_gateway(now)
+            elif action == "discover":
+                ports = tuple(discover_ports())
+                with self._lock:
+                    self._latest = replace(self._latest, ports=ports)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.controller._event("SERIAL_CONTROL_ERROR", str(exc))
+
+    def _service_gateway(self):
+        try:
+            while not self._service_stop.is_set():
+                with self._controller_lock:
+                    self._apply_gateway_request(now_ms())
+                    self.controller.service_hardware(now_ms())
+                    self._dispatch_feedback()
+                    with self._lock:
+                        self._latest = replace(self._latest, state=self.controller.state())
+                self._service_stop.wait(.02)
+        finally:
+            with self._controller_lock:
+                self.controller.disconnect_gateway(now_ms())
+            transport = self.controller.hardware.transport
+            while not transport.disconnect(timeout=.05):
+                pass
+            with self._controller_lock:
+                self.controller.service_hardware(now_ms())
 
     def _dispatch_feedback(self):
         for code, action in self.controller.drain_events():
@@ -101,6 +172,8 @@ class CameraWorker:
             self._request = None
 
     def start(self, mode="laptop", index=0, eye="right", roi=None):
+        if self._service_stop.is_set():
+            raise RuntimeError("Application is closing")
         if self.busy:
             raise RuntimeError("Camera worker already running")
         if mode not in ("laptop", "glasses"):
@@ -111,7 +184,6 @@ class CameraWorker:
         with self._lock:
             self._request = None
             self._calibration_message = None
-        self._publish(state=self.controller.state())
         self._thread = Thread(target=self._run, args=(mode, index, eye, roi),
                               name="EyeControlCamera", daemon=True)
         self._thread.start()
@@ -130,6 +202,8 @@ class CameraWorker:
         camera = locator = None
         error = None
         try:
+            with self._controller_lock:
+                self._publish(state=self.controller.state())
             camera = self.capture_factory()
             if not camera.open(index):
                 raise RuntimeError(f"Cannot open camera {index}")
@@ -141,8 +215,9 @@ class CameraWorker:
                     factory = FaceEyeLocator
                 locator = factory(eye)
             pipeline = CameraPipeline(classifier, locator=locator, roi=roi)
-            if not self._stop.is_set():
-                self.controller.start(pipeline, now_ms())
+            with self._controller_lock:
+                if not self._stop.is_set():
+                    self.controller.start(pipeline, now_ms())
             while not self._stop.is_set():
                 ok, frame = camera.read()
                 if self._stop.is_set():
@@ -150,27 +225,34 @@ class CameraWorker:
                 if not ok:
                     raise RuntimeError("Camera read failed")
                 timestamp = now_ms()
-                request = self._apply_calibration(frame, timestamp)
-                state = self.controller.process(frame, timestamp)
-                if not state.running:
-                    raise RuntimeError("Camera returned an invalid frame")
-                self._complete_capture(request, state)
-                self._dispatch_feedback()
-                if request is None:
-                    self._publish(self.controller.sample.frame, state)
-                else:
-                    # Publish the new calibration stage on the next fresh frame.
-                    with self._lock:
-                        self._latest = WorkerSnapshot(self.controller.sample.frame, self.controller.state(),
-                            calibration_pending=request[0], calibration_message=self._calibration_message)
+                with self._controller_lock:
+                    request = self._apply_calibration(frame, timestamp)
+                sample = pipeline.process(frame, timestamp)
+                with self._controller_lock:
+                    if self._stop.is_set():
+                        break
+                    state = self.controller.process_sample(sample, timestamp, command_ms=now_ms())
+                    if not state.running:
+                        raise RuntimeError("Camera returned an invalid frame")
+                    self._complete_capture(request, state)
+                    self._dispatch_feedback()
+                    if request is None:
+                        self._publish(sample.frame, state)
+                    else:
+                        # Publish the new calibration stage on the next fresh frame.
+                        with self._lock:
+                            self._latest = WorkerSnapshot(sample.frame, self.controller.state(),
+                                calibration_pending=request[0],
+                                calibration_message=self._calibration_message, ports=self._latest.ports)
         except Exception as exc:
             error = str(exc)
         finally:
             try:
-                if self.controller.running or error:
-                    self.controller.stop(now_ms(), failed=error is not None)
-                if error:
-                    self.controller._event("CAMERA_ERROR", error)
+                with self._controller_lock:
+                    if self.controller.running or error:
+                        self.controller.stop(now_ms(), failed=error is not None)
+                    if error:
+                        self.controller._event("CAMERA_ERROR", error)
             finally:
                 try:
                     if camera is not None:
@@ -179,12 +261,16 @@ class CameraWorker:
                     if locator is not None:
                         locator.close()
             # Finish an already-issued virtual command without new eye input.
-            from time import sleep
             deadline = now_ms() + 2100
-            while self.controller.state().pending and now_ms() < deadline:
-                self.controller.tick(now_ms())
+            while now_ms() < deadline:
+                with self._controller_lock:
+                    if (self.controller.transport_mode != "VIRTUAL"
+                            or self.controller.virtual.commands.pending is None):
+                        break
+                    self.controller.tick(now_ms())
                 sleep(.01)
-            with self._lock:
-                self._request = None
-            self._dispatch_feedback()
-            self._publish(state=self.controller.state(), error=error)
+            with self._controller_lock:
+                with self._lock:
+                    self._request = None
+                self._dispatch_feedback()
+                self._publish(state=self.controller.state(), error=error)

@@ -34,7 +34,10 @@ def message_for(code, action=None):
         return MESSAGES.get(action) if action in ("LIGHT_ON", "LIGHT_OFF", "FAN_ON", "FAN_OFF") else None
     if code in ("LIGHT_ON", "LIGHT_OFF", "FAN_ON", "FAN_OFF"):
         return None
-    if code in ("ACK_TIMEOUT", "EXECUTION_UNCONFIRMED", "STATE_UNKNOWN"):
+    if code == "GATEWAY_RESTARTED":
+        return MESSAGES["GATEWAY_DISCONNECTED"]
+    if code in ("ACK_TIMEOUT", "EXECUTION_UNCONFIRMED", "STATE_UNKNOWN",
+                "COMMAND_REJECTED", "COMMAND_QUEUE_REJECTED"):
         return MESSAGES["COMMAND_FAILED"]
     # Use mode transitions, not duplicate raw eye-presence events.
     return MESSAGES.get(code)

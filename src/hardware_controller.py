@@ -20,7 +20,7 @@ class HardwareController:
         self.last_error = None
         self.parse_errors = 0
         self._generation = None
-        self._ready_seen = False
+        self._boot_observed = False
         self._probe_due_ms = None
         self._probe_deadline_ms = None
         self._probe_written_ms = None
@@ -43,7 +43,7 @@ class HardwareController:
             raise RuntimeError("Gateway connection already in progress")
         self.transport.connect(port)
         self.connection = "CONNECTING"
-        self._ready_seen = False
+        self._boot_observed = False
         self.port = port
         self.last_error = None
         self.parse_errors = 0
@@ -118,6 +118,7 @@ class HardwareController:
             self._notice("IGNORED_STATE")
             return
         self.commands.synchronize_light(message["light"])
+        self._boot_observed = True
         if not self.synchronized:
             self._notice("GATEWAY_SYNCHRONIZED")
         self.synchronized = True
@@ -127,9 +128,9 @@ class HardwareController:
     def _process_message(self, message, generation, received_ms, now):
         kind = message["type"]
         if kind == "READY":
-            restarted = self.synchronized or self._ready_seen
+            restarted = self._boot_observed
             self._start_session(generation, now)
-            self._ready_seen = True
+            self._boot_observed = True
             self._notice("GATEWAY_RESTARTED" if restarted else "GATEWAY_READY")
         elif generation != self._generation:
             return None
