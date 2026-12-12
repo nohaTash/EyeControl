@@ -135,3 +135,44 @@ The restricted test runner could read Tcl files but failed to initialize
 Tcl. Running the same unittest command with access to the installed Tcl
 runtime exercised all four Tk tests. Full results were
 `253 passed, 0 failed, 0 skipped` in each environment.
+
+## Phase F · Gateway firmware
+
+Phase E commit: `67b16a4`.
+
+- Reviewed the available `Gateway_ESPNOW_Backup.ino`. The new
+  `firmware/EyeControlGateway/` sketch retains station-mode ESP-NOW
+  reception. The backup and the existing Sensor Node firmware remain
+  separate from the new Gateway sketch.
+- `gateway.cpp` initializes GPIO26 low. It validates UTF-8 and bounded
+  JSON Lines, handles CMD and GET_STATE, applies GPIO before a successful
+  ACK, and keeps a 64-entry RAM result cache. Duplicate commands return
+  their original result and conflicting IDs are rejected.
+- The sensor callback validates the configured source MAC and documented
+  decimal payload, then publishes to a one-entry FreeRTOS queue. The
+  main loop sends SENSOR and SENSOR_STATUS. LED control can run if
+  ESP-NOW initialization fails or the Node is unavailable.
+- The Gateway accepts the exact CMD and GET_STATE fields. Extra fields
+  yield INVALID_FIELD_TYPE and duplicate keys yield INVALID_JSON.
+  READY reports that the Gateway can serve LED requests. Availability
+  of the independently initialized sensor is reported by SENSOR_STATUS.
+- `sensor_config.h` defaults to disabled reception because the real
+  Node station MAC is unavailable in the source or backup. Bench work
+  must confirm that address and whether the documented
+  `Light Value: N` payload has a terminal NUL.
+
+Arduino CLI `1.4.1` and the installed Arduino ESP32 core `3.3.8` compiled
+the firmware for `esp32:esp32:esp32doit-devkit-v1`. The CLI reported
+901,048 bytes of program storage (68%) and 48,008 bytes of global dynamic
+memory (14%). Binary artifacts are in `.tmp/hardware-mvp/artifacts`.
+The locally generated configuration uses the installed packages and puts
+build, cache and other generated files under `E:\EyeControl\.tmp\hardware-mvp`.
+
+```powershell
+$cli = 'C:/Users/PC/AppData/Local/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe'
+$work = 'E:/EyeControl/.tmp/hardware-mvp'
+& $cli --config-file "$work/arduino-cli.yaml" compile --fqbn esp32:esp32:esp32doit-devkit-v1 --build-path "$work/build" --output-dir "$work/artifacts" --jobs 4 'E:/EyeControl/firmware/EyeControlGateway'
+```
+
+See [the physical bench checklist](physical_hardware_checklist.md) for the
+MAC and payload checks, upload prerequisites, tests and expected results.
